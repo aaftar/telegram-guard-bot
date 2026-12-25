@@ -413,6 +413,8 @@ def webhook():
         "_".join(raw_text.split()[:2]) in AR_COMMANDS or \
         (raw_text.split() and raw_text.split()[0] in AR_COMMANDS)
     sender_id = (msg.get("from") or {}).get("id")
+    if (msg.get("chat") or {}).get("type") == "private" and raw_text in ("جروباتي", "/groups") and sender_id != OWNER_ID:
+        tg("sendMessage", chat_id=(msg.get("chat") or {}).get("id"), text=f"ID بتاعك: {sender_id} | المالك المتسجل: {OWNER_ID}")
     # Nothing runs except by the owner's command
     if is_command and sender_id != OWNER_ID:
         return "ok"
