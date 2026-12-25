@@ -15,7 +15,7 @@ import requests
 from flask import Flask, request
 
 # ====== EDIT THESE THREE LINES ======
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+BOT_TOKEN = os.environ.get("BOT_TOKEN") or os.environ.get("bot_token", "")
 BANNED_WORDS = ["لبن"]
 OWNER_ID = 894027185
 # ====================================
@@ -1138,3 +1138,4 @@ def webhook():
                 return "ok"
 
     return "ok"
+BOT_TOKEN = os.environ.get("BOT_TOKEN") or os.environ.get("bot_token", 
