@@ -1,2 +1,7 @@
+[project]
+name = "telegram-guard-bot"
+version = "1.0.0"
+dependencies = ["flask", "requests"]
+
 [tool.vercel]
 entrypoint = "flask_app:app"
