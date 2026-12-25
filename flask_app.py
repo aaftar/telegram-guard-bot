@@ -248,11 +248,13 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True, message_id=N
             ],
             [
                 {"text": "تجاهل وفك الكتم", "callback_data": f"ignore:{base}"},
-            ] + ([[{"text": "🗑 مسح الرسالة",
-                    "callback_data": f"delmsg:{chat_id}:{message_id}"}]]
-                 if message_id else []),
+            ],
         ]
     }
+    if message_id:
+        keyboard["inline_keyboard"].append(
+            [{"text": "🗑 مسح الرسالة",
+              "callback_data": f"delmsg:{chat_id}:{message_id}"}])
     tg("sendMessage", chat_id=OWNER_ID, text=text, reply_markup=keyboard)
 
 
