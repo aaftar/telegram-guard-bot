@@ -100,6 +100,7 @@ PENDING_SOURCES = {}
 SEEN_IDENTITY = {}
 BIO_WATCH = {}
 BIO_LINK_TRACK = {}  # 'chat:user' -> {msgs, mutes} bio-link members
+BIO_CHECKED = {}  # user_id -> last bio check ts (message-time check)
 HARVEST = {}
 HARVEST_THRESHOLD = [6]
 APPEALS = {}
@@ -142,7 +143,7 @@ def build_state():
             "blocked_sources": list(BLOCKED_SOURCES),
             "pending_sources": PENDING_SOURCES,
             "seen_identity": SEEN_IDENTITY, "bio_watch": BIO_WATCH,
-            "bio_link_track": BIO_LINK_TRACK,
+            "bio_link_track": BIO_LINK_TRACK, "bio_checked": BIO_CHECKED,
             "harvest": HARVEST, "harvest_threshold": HARVEST_THRESHOLD[0],
             "appeals": APPEALS, "appeal_seq": APPEAL_SEQ[0],
             "private_started": list(PRIVATE_STARTED),
@@ -195,6 +196,7 @@ def load_state():
         SEEN_IDENTITY.update({int(k): v for k, v in d.get("seen_identity", {}).items()})
         BIO_WATCH.update({int(k): v for k, v in d.get("bio_watch", {}).items()})
         BIO_LINK_TRACK.update(d.get("bio_link_track", {}))
+        BIO_CHECKED.update({int(k): v for k, v in d.get("bio_checked", {}).items()})
         HARVEST.update({int(k): v for k, v in d.get("harvest", {}).items()})
         HARVEST_THRESHOLD[0] = d.get("harvest_threshold", 6)
         APPEALS.update(d.get("appeals", {}))
@@ -619,6 +621,31 @@ def check_bio_link_message(chat_id, chat_title, sender, message_id):
                "لينك في البايو", message_id)
     save_state()
     return True
+
+def check_bio_on_message(chat_id, chat_title, sender, message_id=None):
+    """Members who joined before the bot / were missed at join: check
+    the bio when they speak (throttled to once per 6h per member).
+    Link found = bio-radar report + tracking; this message counts as
+    the allowed first message."""
+    uid = sender["id"]
+    if f"{chat_id}:{uid}" in BIO_LINK_TRACK:
+        return False
+    if time.time() - BIO_CHECKED.get(uid, 0) < 6 * 3600:
+        return False
+    BIO_CHECKED[uid] = time.time()
+    info = tg("getChat", chat_id=uid).get("result", {}) or {}
+    bio = info.get("bio", "") or ""
+    if LINK_RE.search(bio):
+        detail, source = bio_link_detail(bio)
+        track_bio_link(chat_id, sender)
+        BIO_LINK_TRACK[f"{chat_id}:{uid}"]["msgs"] = 1
+        ask_owner(chat_id, chat_title, sender,
+                  "لينك في البايو", detail, mute=False, ban=False,
+                  message_id=message_id, source=source)
+        save_state()
+        return True
+    save_state()
+    return False
 
 def check_bio_watch(chat_id, chat_title, sender, message_id=None):
     """Close monitoring of hidden/empty-bio members: re-check the bio
@@ -1575,6 +1602,8 @@ def webhook():
             check_identity_change(chat_id, sender)
         if sender["id"] not in WHITELIST and \
                 not is_admin(chat_id, sender["id"]):
+            check_bio_on_message(chat_id, chat_title, sender,
+                                 msg.get("message_id"))
             if check_bio_watch(chat_id, chat_title, sender, msg.get("message_id")):
                 return "ok"
             if check_bio_link_message(chat_id, chat_title, sender,
