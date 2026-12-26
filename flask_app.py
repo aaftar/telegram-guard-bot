@@ -781,7 +781,7 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True,
                 {"text": "كتم عام", "callback_data": f"muteglobal:{base}"},
             ],
             [
-                {"text": "waitlist", "callback_data": f"waitlist:{base}"},
+                {"text": "whitelist", "callback_data": f"waitlist:{base}"},
             ],
         ]
     }
@@ -903,7 +903,7 @@ def handle_callback(cb):
         "mute1d": "🔇 اتكتم يوم",
         "muteglobal": "🔇 اتكتم كتم عام في كل الجروبات",
         "ignore": "👌 تم التجاهل وفك الكتم",
-        "waitlist": "✅ اتحط في waitlist، البوت مش هيشوفه بعد كده",
+        "waitlist": "✅ اتحط في whitelist، البوت مش هيشوفه بعد كده",
     }
     durations = {"ban1h": 3600, "ban1d": 86400, "ban7d": 7 * 86400}
     mute_durations = {"mute1h": 3600, "mute1d": 86400}
