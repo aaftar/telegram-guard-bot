@@ -99,6 +99,7 @@ BLOCKED_SOURCES = set()
 PENDING_SOURCES = {}
 SEEN_IDENTITY = {}
 BIO_WATCH = {}
+BIO_LINK_TRACK = {}  # 'chat:user' -> {msgs, mutes} bio-link members
 HARVEST = {}
 HARVEST_THRESHOLD = [6]
 APPEALS = {}
@@ -141,6 +142,7 @@ def build_state():
             "blocked_sources": list(BLOCKED_SOURCES),
             "pending_sources": PENDING_SOURCES,
             "seen_identity": SEEN_IDENTITY, "bio_watch": BIO_WATCH,
+            "bio_link_track": BIO_LINK_TRACK,
             "harvest": HARVEST, "harvest_threshold": HARVEST_THRESHOLD[0],
             "appeals": APPEALS, "appeal_seq": APPEAL_SEQ[0],
             "private_started": list(PRIVATE_STARTED),
@@ -192,6 +194,7 @@ def load_state():
         PENDING_SOURCES.update(d.get("pending_sources", {}))
         SEEN_IDENTITY.update({int(k): v for k, v in d.get("seen_identity", {}).items()})
         BIO_WATCH.update({int(k): v for k, v in d.get("bio_watch", {}).items()})
+        BIO_LINK_TRACK.update(d.get("bio_link_track", {}))
         HARVEST.update({int(k): v for k, v in d.get("harvest", {}).items()})
         HARVEST_THRESHOLD[0] = d.get("harvest_threshold", 6)
         APPEALS.update(d.get("appeals", {}))
@@ -595,6 +598,28 @@ def bio_radar_text(chat_id, chat_title, user, message_id=None, link=""):
     return "\n".join(lines)
 
 
+def track_bio_link(chat_id, user):
+    BIO_LINK_TRACK.setdefault(f"{chat_id}:{user['id']}", {"msgs": 0, "mutes": 0})
+    save_state()
+
+def check_bio_link_message(chat_id, chat_title, sender, message_id):
+    """Bio-link member: 1st message allowed, 2nd = 1h writing mute,
+    each next message doubles the mute (2h, 4h, ...)."""
+    key = f"{chat_id}:{sender['id']}"
+    tr = BIO_LINK_TRACK.get(key)
+    if not tr:
+        return False
+    tr["msgs"] = tr.get("msgs", 0) + 1
+    if tr["msgs"] < 2:
+        save_state()
+        return False
+    hours = 2 ** tr.get("mutes", 0)
+    tr["mutes"] = tr.get("mutes", 0) + 1
+    apply_mute(chat_id, chat_title, sender, hours * 3600,
+               "لينك في البايو", message_id)
+    save_state()
+    return True
+
 def check_bio_watch(chat_id, chat_title, sender, message_id=None):
     """Close monitoring of hidden/empty-bio members: re-check the bio
     on their messages (throttled to once a minute per member), plus
@@ -611,9 +636,10 @@ def check_bio_watch(chat_id, chat_title, sender, message_id=None):
     bio = info.get("bio", "") or ""
     if LINK_RE.search(bio):
         detail, source = bio_link_detail(bio)
+        track_bio_link(chat_id, sender)
         ask_owner(chat_id, chat_title, sender,
                   "لينك ظهر في البايو بعد الدخول", detail,
-                  mute=False, ban=True, source=source, message_id=message_id)
+                  mute=False, ban=False, source=source, message_id=message_id)
         BIO_WATCH.pop(uid, None)
         save_state()
         return True
@@ -805,7 +831,7 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True,
                 {"text": "كتم عام", "callback_data": f"muteglobal:{base}"},
             ],
             [
-                {"text": "whitelist", "callback_data": f"waitlist:{base}"},
+                {"text": "white list", "callback_data": f"waitlist:{base}"},
             ],
         ]
     }
@@ -927,7 +953,7 @@ def handle_callback(cb):
         "mute1d": "🔇 اتكتم يوم",
         "muteglobal": "🔇 اتكتم كتم عام في كل الجروبات",
         "ignore": "👌 تم التجاهل وفك الكتم",
-        "waitlist": "✅ اتحط في whitelist، البوت مش هيشوفه بعد كده",
+        "waitlist": "✅ اتحط في white list، البوت مش هيشوفه بعد كده",
     }
     durations = {"ban1h": 3600, "ban1d": 86400, "ban7d": 7 * 86400}
     mute_durations = {"mute1h": 3600, "mute1d": 86400}
@@ -953,6 +979,7 @@ def handle_callback(cb):
         # Exempt forever from every protection/alert, in all groups.
         WHITELIST.add(user_id)
         BIO_WATCH.pop(user_id, None)
+        BIO_LINK_TRACK.pop(f"{chat_id}:{user_id}", None)
         tg("restrictChatMember", chat_id=chat_id, user_id=user_id,
            permissions=FULL_PERMS)
         for appeal in APPEALS.values():
@@ -1550,6 +1577,9 @@ def webhook():
                 not is_admin(chat_id, sender["id"]):
             if check_bio_watch(chat_id, chat_title, sender, msg.get("message_id")):
                 return "ok"
+            if check_bio_link_message(chat_id, chat_title, sender,
+                                      msg.get("message_id")):
+                return "ok"
             check_harvesting(msg, chat_id, chat_title, sender,
                              msg.get("text") or msg.get("caption") or "")
 
@@ -2069,8 +2099,9 @@ def webhook():
                     f"{member.get('first_name','')} ({', '.join(risk)})")
         if LINK_RE.search(bio):
             detail, source = bio_link_detail(bio)
+            track_bio_link(chat_id, member)
             ask_owner(chat_id, chat_title, member, "لينك في البايو", detail,
-                      mute=False, ban=True, source=source,
+                      mute=False, ban=False, source=source,
                       message_id=msg.get("message_id"))
         elif not bio.strip():
             # Hidden or empty bio: cannot tell which. Watch closely.
