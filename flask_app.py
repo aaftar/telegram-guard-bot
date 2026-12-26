@@ -859,6 +859,7 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True,
         f"⚠️ مخالفة جديدة ({status})\n"
         f"🏠 الجروب: {html.escape(str(chat_title))}\n"
         f"👤 الاسم: {html.escape(((user.get('first_name') or '') + ' ' + (user.get('last_name') or '')).strip())}\n"
+        f"🆔 الأيدي: {user['id']}\n"
         f"🔗 البروفايل: {profile_link(user)}\n"
         f"🆔 اليوزر: {html.escape(username)}\n"
         f"🕐 الوقت: {now} (القاهرة)\n"
