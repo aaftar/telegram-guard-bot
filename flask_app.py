@@ -1458,8 +1458,13 @@ def webhook():
                    text="الأمر ده للمالك بس")
             else:
                 parts = text.split()
+                uid = None
                 if len(parts) == 2 and parts[1].isdigit():
                     uid = int(parts[1])
+                elif len(parts) == 2 and parts[1].startswith("@"):
+                    info = tg("getChat", chat_id=parts[1]).get("result", {}) or {}
+                    uid = info.get("id")
+                if uid:
                     if text.startswith("/addbotadmin"):
                         BOT_ADMINS.add(uid)
                         tg("sendMessage", chat_id=sender["id"],
@@ -1473,7 +1478,7 @@ def webhook():
                     save_state()
                 else:
                     tg("sendMessage", chat_id=sender["id"],
-                       text="اكتب: ضيف أدمن وبعده آيدي الشخص، أو اعمل رد على رسالته في الجروب واكتب ضيف أدمن")
+                       text="اكتب: ضيف أدمن وبعده آيدي الشخص أو @اليوزر بتاعه، أو اعمل رد على رسالته في الجروب واكتب ضيف أدمن")
         elif text.strip() == "/botadmins":
             tg("sendMessage", chat_id=sender["id"],
                text="أدمنز البوت:\n• المالك: " + str(OWNER_ID) +
