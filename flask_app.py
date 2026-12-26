@@ -461,6 +461,8 @@ def check_harvesting(msg, chat_id, chat_title, sender, text):
     """Group-visible signs of harvesting members to DM them. The bot
     cannot see private DMs; scores visible signals over time, alerts
     privately. Owner صح/غلط feedback adjusts sensitivity."""
+    # Owner order 2026-12-26: member-harvesting alert cancelled.
+    return
     uid = sender["id"]
     low = normalize(text or "")
     score = 0
