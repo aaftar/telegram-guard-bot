@@ -575,8 +575,8 @@ def bio_radar_text(chat_id, chat_title, user, message_id=None, link=""):
     never تحذير. Normal violations keep the warning report."""
     name = ((user.get("first_name") or "") + " " +
             (user.get("last_name") or "")).strip()
-    username = "@" + user["username"] if user.get("username") else "مفيش يوزر"
-    sep = "┉ " * 9
+    username = "@" + user["username"] if user.get("username") else "-"
+    sep = "." * 32
     lines = [
         "🚨 [رادار البايو — 💬 رسالة ]",
         sep.strip(),
