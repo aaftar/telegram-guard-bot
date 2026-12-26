@@ -320,9 +320,14 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True, message_id=N
         ]
     }
     if message_id:
-        keyboard["inline_keyboard"].append(
-            [{"text": "🗑 مسح الرسالة",
-              "callback_data": f"delmsg:{chat_id}:{message_id}"}])
+        row = [{"text": "🗑 مسح الرسالة",
+                "callback_data": f"delmsg:{chat_id}:{message_id}"}]
+        # Jump-to-message link works for supergroups (-100... ids).
+        cid = str(chat_id)
+        if cid.startswith("-100"):
+            row.append({"text": "↗️ روح للرسالة",
+                        "url": f"https://t.me/c/{cid[4:]}/{message_id}"})
+        keyboard["inline_keyboard"].append(row)
     notify_admins(text, keyboard)
 
 
@@ -1380,7 +1385,7 @@ def webhook():
         if AUTO_EXTRA[0] and len(FLOOD[key]) >= 6:
             FLOOD[key] = []
             ask_owner(chat_id, chat_title, sender, "إغراق رسايل (فلود)",
-                      "بعت رسايل كتير في ثواني")
+                      "بعت رسايل كتير في ثواني", message_id=msg["message_id"])
             return "ok"
 
         # Any forwarded message (channel, group, or private): delete + report
