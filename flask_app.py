@@ -759,7 +759,7 @@ AR_COMMANDS.update({
     "مين_المخالفين": "top", "هات_الملخص": "digest", "انت_شغال": "ping",
     "هات_نسخة": "backup", "اقفل": "lock", "افتح": "unlock",
     "وقف_البوت": "off", "شغل_البوت": "on", "شغل_الحماية": "autoon",
-    "وقف_الحماية": "autooff", "شيل_ادمن": "delbotadmin",
+    "وقف_الحماية": "autooff", "شيل_ادمن": "delbotadmin", "ضيف_ادمن": "addbotadmin", "الادمنز": "botadmins",
     "مين_الأدمنز": "botadmins",
 })
 AR_MEDIA = {"ملصقات": "sticker", "صور": "photo", "فيديو": "video",
