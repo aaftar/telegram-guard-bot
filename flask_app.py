@@ -703,9 +703,37 @@ def translate_command(msg):
     return True
 
 def banned_hit(text):
-    return next((w for w in BANNED_WORDS if w and
-                 (normalize(w) in normalize(text) or
-                  squashed(w) in squashed(text))), None)
+    # Whole-word matching only: «لبن» must not fire inside «البنات».
+    # Still catches Arabic prefixes (اللبن / واللبن) and spaced letters (ل ب ن).
+    tokens = re.findall(r"[\w\u0600-\u06FF]+", normalize(text or ""))
+    prefixes = ("وال", "بال", "كال", "فال", "لل", "ال", "و", "ب", "ل", "ف", "ك")
+    def variants(tok):
+        yield tok
+        for p in prefixes:
+            if tok.startswith(p) and len(tok) > len(p):
+                yield tok[len(p):]
+    for w in BANNED_WORDS:
+        if not w:
+            continue
+        wtoks = re.findall(r"[\w\u0600-\u06FF]+", normalize(w))
+        if not wtoks:
+            continue
+        n = len(wtoks)
+        for i in range(len(tokens) - n + 1):
+            if all(wtoks[j] in variants(tokens[i + j]) for j in range(n)):
+                return w
+        # Spaced-out letters: ل ب ن / ل.ب.ن
+        target = "".join(wtoks)
+        if len(target) > 1:
+            run = ""
+            for tok in tokens:
+                if len(tok) == 1:
+                    run += tok
+                    if run.endswith(target):
+                        return w
+                else:
+                    run = ""
+    return None
 
 def ask_owner(chat_id, chat_title, user, reason, detail, mute=True,
               message_id=None, mute_seconds=None, ban=False, source=None,
