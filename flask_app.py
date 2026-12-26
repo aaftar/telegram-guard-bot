@@ -570,7 +570,32 @@ def bio_link_detail(bio):
                           "title": uname}
     return detail, source
 
-def check_bio_watch(chat_id, chat_title, sender):
+def bio_radar_text(chat_id, chat_title, user, message_id=None, link=""):
+    """Owner's exact bio-radar format (2026-12-26): called رادار البايو,
+    never تحذير. Normal violations keep the warning report."""
+    name = ((user.get("first_name") or "") + " " +
+            (user.get("last_name") or "")).strip()
+    username = "@" + user["username"] if user.get("username") else "مفيش يوزر"
+    sep = "┉ " * 9
+    lines = [
+        "🚨 [رادار البايو — 💬 رسالة ]",
+        sep.strip(),
+        f"👤 الاسم: {html.escape(name)}",
+        f"🆔 الأيدي: {user.get('id')}",
+        f"🔖 اليوزرنيم: {html.escape(username)}",
+        f"💬 الجروب: {html.escape(str(chat_title))}",
+    ]
+    if message_id and str(chat_id).startswith("-100"):
+        lines.append(
+            f'📩 الرسالة: <a href="https://t.me/c/{str(chat_id)[4:]}/'
+            f'{message_id}">افتح الرسالة</a>')
+    lines.append(sep.strip())
+    if link:
+        lines.append(f"🔗 {html.escape(str(link))}")
+    return "\n".join(lines)
+
+
+def check_bio_watch(chat_id, chat_title, sender, message_id=None):
     """Close monitoring of hidden/empty-bio members: re-check the bio
     on their messages (throttled to once a minute per member), plus
     personal channel and name links. Bio link appearing later =
@@ -588,26 +613,19 @@ def check_bio_watch(chat_id, chat_title, sender):
         detail, source = bio_link_detail(bio)
         ask_owner(chat_id, chat_title, sender,
                   "لينك ظهر في البايو بعد الدخول", detail,
-                  mute=False, ban=True, source=source)
+                  mute=False, ban=True, source=source, message_id=message_id)
         BIO_WATCH.pop(uid, None)
         save_state()
         return True
     personal = info.get("personal_chat") or {}
     if personal.get("username") and not watch.get("alerted_personal"):
         watch["alerted_personal"] = True
-        notify_admins(
-            f"👀 عضو تحت مراقبة البايو عنده قناة شخصية في بروفايله\n"
-            f"👤 العضو: {profile_link(sender)}\n"
-            f"📢 القناة: @{personal['username']}",
-            parse_mode="HTML")
+        notify_admins(bio_radar_text(chat_id, chat_title, sender, message_id=message_id, link="https://t.me/" + personal["username"]), parse_mode="HTML")
     name = (sender.get("first_name", "") + " " +
             sender.get("last_name", "")).strip()
     if LINK_RE.search(name) and not watch.get("alerted_name"):
         watch["alerted_name"] = True
-        notify_admins(
-            f"👀 عضو تحت مراقبة البايو حاطط لينك/يوزر في اسمه\n"
-            f"👤 العضو: {profile_link(sender)}\n📛 الاسم: {html.escape(name)}",
-            parse_mode="HTML")
+        notify_admins(bio_radar_text(chat_id, chat_title, sender, message_id=message_id, link=name), parse_mode="HTML")
     save_state()
     return False
 
@@ -758,7 +776,13 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True,
     DAILY["offenses"] += 1
     username = "@" + user["username"] if user.get("username") else "مفيش يوزر"
     now = datetime.now(CAIRO).strftime("%Y-%m-%d %H:%M")
-    text = (
+    if "بايو" in str(reason):
+        links = re.findall(r"(?:https?://\S+|t\.me/\S+|telegram\.me/\S+|@\w{4,})", detail)
+        text = bio_radar_text(chat_id, chat_title, user,
+                              message_id=message_id,
+                              link=links[0] if links else "")
+    else:
+        text = (
         f"⚠️ مخالفة جديدة ({status})\n"
         f"🏠 الجروب: {html.escape(str(chat_title))}\n"
         f"👤 الاسم: {html.escape(((user.get('first_name') or '') + ' ' + (user.get('last_name') or '')).strip())}\n"
@@ -770,7 +794,7 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True,
         f"📝 التفاصيل: {html.escape(detail)}\n"
         f"🎂 الحساب: {approx_account_age(user['id'])} (تقريبي)\n\n"
         "تختار إيه؟"
-    )
+        )
     base = f"{chat_id}:{user['id']}"
     # Owner's order 2026-12-26: report buttons are ONLY these three.
     # waitlist = exempt forever, bot acts as if it does not see him.
@@ -1524,7 +1548,7 @@ def webhook():
             check_identity_change(chat_id, sender)
         if sender["id"] not in WHITELIST and \
                 not is_admin(chat_id, sender["id"]):
-            if check_bio_watch(chat_id, chat_title, sender):
+            if check_bio_watch(chat_id, chat_title, sender, msg.get("message_id")):
                 return "ok"
             check_harvesting(msg, chat_id, chat_title, sender,
                              msg.get("text") or msg.get("caption") or "")
@@ -2046,26 +2070,18 @@ def webhook():
         if LINK_RE.search(bio):
             detail, source = bio_link_detail(bio)
             ask_owner(chat_id, chat_title, member, "لينك في البايو", detail,
-                      mute=False, ban=True, source=source)
+                      mute=False, ban=True, source=source,
+                      message_id=msg.get("message_id"))
         elif not bio.strip():
             # Hidden or empty bio: cannot tell which. Watch closely.
             BIO_WATCH[member["id"]] = {"chat_id": chat_id, "last_check": 0}
             personal = info.get("personal_chat") or {}
             if personal.get("username"):
-                notify_admins(
-                    f"👀 عضو جديد البايو بتاعه مخفي/فاضي وعنده قناة شخصية\n"
-                    f"👤 العضو: {profile_link(member)}\n"
-                    f"📢 القناة: @{personal['username']}\n"
-                    f"🏠 الجروب: {html.escape(chat_title)}",
-                    parse_mode="HTML")
+                notify_admins(bio_radar_text(chat_id, chat_title, member, message_id=msg.get("message_id"), link="https://t.me/" + personal["username"]), parse_mode="HTML")
             mname_full = (member.get("first_name", "") + " " +
                           member.get("last_name", "")).strip()
             if LINK_RE.search(mname_full):
-                notify_admins(
-                    f"👀 عضو جديد حاطط لينك/يوزر في اسمه\n"
-                    f"👤 العضو: {profile_link(member)}\n"
-                    f"📛 الاسم: {html.escape(mname_full)}",
-                    parse_mode="HTML")
+                notify_admins(bio_radar_text(chat_id, chat_title, member, message_id=msg.get("message_id"), link=mname_full), parse_mode="HTML")
             save_state()
             if WELCOME.get(chat_id):
                 tg("sendMessage", chat_id=chat_id,
