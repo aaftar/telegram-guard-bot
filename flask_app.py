@@ -75,6 +75,7 @@ ALERT_WORDS = []       # notify owner, do not delete
 SLOW_USERS = {}        # user_id -> last message timestamp
 SPAM_FP = {}           # text fingerprint -> {(chat_id, user_id)}
 DAILY = {"date": "", "joins": 0, "offenses": 0, "messages": 0}
+HISTORY = {}           # "YYYY-MM-DD" -> {joins, offenses, messages} per day
 START_TS = time.time()
 SCHEDULED = []         # {time: "HH:MM", text, sent_date}
 REMINDERS = []         # {at: timestamp, text}
@@ -114,7 +115,7 @@ def save_state():
             "bot_on": BOT_ON[0], "auto_extra": AUTO_EXTRA[0],
             "watched": list(WATCHED), "slow_users": SLOW_USERS,
             "temp_admins": [[c, u, e] for (c, u), e in TEMP_ADMINS.items()],
-            "reminders": REMINDERS, "daily": DAILY,
+            "reminders": REMINDERS, "daily": DAILY, "history": HISTORY,
         }
         with open(STATE_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False)
@@ -151,6 +152,7 @@ def load_state():
         REMINDERS[:] = d.get("reminders", [])
         if d.get("daily"):
             DAILY.update(d["daily"])
+        HISTORY.update(d.get("history", {}))
     except Exception:
         pass
 
@@ -209,7 +211,9 @@ AR_COMMANDS = {
     "تصويت": "poll", "النشطين": "active", "سحب": "raffle",
     "تصويت_كتم": "voteban", "نقاطي": "points", "سمعتي": "rep",
     "بلاغ": "report", "ايدي": "id", "نرد": "dice",
-    "جروباتي": "groups", "احصائيات": "stats", "بث": "broadcast",
+    "جروباتي": "groups", "احصائيات": "stats",
+    "هات_القديم_كله": "allstats", "هات_شغل_امبارح": "yesterday",
+    "بث": "broadcast",
     "بث_مثبت": "broadcastpin", "بث_صامت": "broadcastsilent",
     "قول": "say", "جدولة": "schedule", "فكرني": "remind",
     "كلمة_تنبيه": "alertword", "ضيف_كلمة": "addword",
@@ -232,8 +236,8 @@ def translate_command(msg):
     words = text.split()
     if not words:
         return True
-    # try two-word command first, then one word
-    for n in (2, 1):
+    # try three-word command first, then two, then one word
+    for n in (3, 2, 1):
         if len(words) >= n:
             key = "_".join(words[:n]).split("@")[0]
             if key in AR_COMMANDS:
@@ -583,6 +587,11 @@ def webhook():
         return "ok"
     today = datetime.now(CAIRO).strftime("%Y-%m-%d")
     if DAILY["date"] != today:
+        if DAILY["date"]:
+            # Archive the finished day before starting a new one
+            HISTORY[DAILY["date"]] = {
+                "joins": DAILY["joins"], "offenses": DAILY["offenses"],
+                "messages": DAILY["messages"]}
         DAILY.update({"date": today, "joins": 0, "offenses": 0,
                       "messages": 0})
     # Lazy sweeps: scheduled posts, reminders, temp admins
@@ -630,6 +639,32 @@ def webhook():
                text=f"📊 الجروبات: {len(KNOWN_GROUPS)}\n"
                     f"المخالفين المسجلين: {len(OFFENSES)}\n"
                     f"إجمالي المخالفات: {sum(OFFENSES.values())}")
+        elif text.strip() == "/allstats":
+            days = dict(HISTORY)
+            if DAILY["date"]:
+                days[DAILY["date"]] = DAILY
+            first = min(days) if days else "لسه مفيش"
+            tg("sendMessage", chat_id=OWNER_ID,
+               text=f"🗂 القديم كله من أول يوم اتسجل ({first})\n"
+                    f"الجروبات: {len(KNOWN_GROUPS)}\n"
+                    f"أيام متسجلة: {len(days)}\n"
+                    f"أعضاء جدد: {sum(d.get('joins', 0) for d in days.values())}\n"
+                    f"رسايل: {sum(d.get('messages', 0) for d in days.values())}\n"
+                    f"مخالفات: {sum(d.get('offenses', 0) for d in days.values())}\n"
+                    f"المخالفين المسجلين: {len(OFFENSES)}\n"
+                    f"إجمالي المخالفات المسجلة: {sum(OFFENSES.values())}")
+        elif text.strip() == "/yesterday":
+            yday = (datetime.now(CAIRO) - timedelta(days=1)).strftime("%Y-%m-%d")
+            d = HISTORY.get(yday)
+            if d:
+                tg("sendMessage", chat_id=OWNER_ID,
+                   text=f"🗞 شغل امبارح {yday}\n"
+                        f"أعضاء جدد: {d.get('joins', 0)}\n"
+                        f"رسايل: {d.get('messages', 0)}\n"
+                        f"مخالفات: {d.get('offenses', 0)}")
+            else:
+                tg("sendMessage", chat_id=OWNER_ID,
+                   text=f"مفيش سجل لامبارح ({yday})، التسجيل اليومي بدأ من النهاردة وهيظهر من بكرة.")
         elif text.startswith("/addword "):
             w = text[len("/addword "):].strip()
             if w and w not in BANNED_WORDS:
