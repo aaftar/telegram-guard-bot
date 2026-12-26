@@ -772,12 +772,16 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True,
         "تختار إيه؟"
     )
     base = f"{chat_id}:{user['id']}"
-    # Owner's order 2026-12-26: report buttons are ONLY these two.
+    # Owner's order 2026-12-26: report buttons are ONLY these three.
+    # waitlist = exempt forever, bot acts as if it does not see him.
     keyboard = {
         "inline_keyboard": [
             [
                 {"text": "حظر عام", "callback_data": f"banglobal:{base}"},
                 {"text": "كتم عام", "callback_data": f"muteglobal:{base}"},
+            ],
+            [
+                {"text": "waitlist", "callback_data": f"waitlist:{base}"},
             ],
         ]
     }
@@ -899,6 +903,7 @@ def handle_callback(cb):
         "mute1d": "🔇 اتكتم يوم",
         "muteglobal": "🔇 اتكتم كتم عام في كل الجروبات",
         "ignore": "👌 تم التجاهل وفك الكتم",
+        "waitlist": "✅ اتحط في waitlist، البوت مش هيشوفه بعد كده",
     }
     durations = {"ban1h": 3600, "ban1d": 86400, "ban7d": 7 * 86400}
     mute_durations = {"mute1h": 3600, "mute1d": 86400}
@@ -920,6 +925,18 @@ def handle_callback(cb):
                permissions=MUTE_PERMS)
         apply_mute(chat_id, GROUP_NAMES.get(chat_id, "الجروب"),
                    {"id": user_id}, None, "كتم عام بقرار الإدارة")
+    elif action == "waitlist":
+        # Exempt forever from every protection/alert, in all groups.
+        WHITELIST.add(user_id)
+        BIO_WATCH.pop(user_id, None)
+        tg("restrictChatMember", chat_id=chat_id, user_id=user_id,
+           permissions=FULL_PERMS)
+        for appeal in APPEALS.values():
+            if appeal.get("chat_id") == chat_id and \
+                    appeal.get("user_id") == user_id and \
+                    appeal.get("status") in ("pending", "appealed"):
+                appeal["status"] = "closed"
+        save_state()
     elif action == "ignore":
         tg("restrictChatMember", chat_id=chat_id, user_id=user_id,
            permissions=FULL_PERMS)
@@ -1503,7 +1520,8 @@ def webhook():
     if chat.get("type") in ("group", "supergroup") and sender.get("id") \
             and not sender.get("is_bot") and sender["id"] != OWNER_ID \
             and not msg.get("new_chat_members"):
-        check_identity_change(chat_id, sender)
+        if sender["id"] not in WHITELIST:
+            check_identity_change(chat_id, sender)
         if sender["id"] not in WHITELIST and \
                 not is_admin(chat_id, sender["id"]):
             if check_bio_watch(chat_id, chat_title, sender):
