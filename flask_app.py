@@ -600,6 +600,24 @@ def bio_radar_text(chat_id, chat_title, user, message_id=None, link=""):
     return "\n".join(lines)
 
 
+def mention_bio_link(chat_id, user, message_id=None):
+    """Owner order 2026-12-26: mention the bio-link member in the group."""
+    name = ((user.get("first_name") or "") + " " +
+            (user.get("last_name") or "")).strip() or "يا نجم"
+    mention = "@" + user["username"] if user.get("username") else name
+    text = (f"{mention} لو عايز تنشر هنا لازم تنشر بإذن من الملك نفسه، "
+            f"ولو نشرت بدون إذن هتاخد حظر عام.")
+    params = {"chat_id": chat_id, "text": text}
+    if message_id:
+        params["reply_parameters"] = {"message_id": message_id}
+    if not user.get("username"):
+        params["entities"] = [{"type": "text_mention", "offset": 0,
+                               "length": len(mention),
+                               "user": {"id": user["id"],
+                                        "first_name": user.get("first_name", ""),
+                                        "is_bot": False}}]
+    tg("sendMessage", **params)
+
 def track_bio_link(chat_id, user):
     BIO_LINK_TRACK.setdefault(f"{chat_id}:{user['id']}", {"msgs": 0, "mutes": 0})
     save_state()
@@ -642,6 +660,7 @@ def check_bio_on_message(chat_id, chat_title, sender, message_id=None):
         ask_owner(chat_id, chat_title, sender,
                   "لينك في البايو", detail, mute=False, ban=False,
                   message_id=message_id, source=source)
+        mention_bio_link(chat_id, sender, message_id)
         save_state()
         return True
     save_state()
@@ -667,6 +686,7 @@ def check_bio_watch(chat_id, chat_title, sender, message_id=None):
         ask_owner(chat_id, chat_title, sender,
                   "لينك ظهر في البايو بعد الدخول", detail,
                   mute=False, ban=False, source=source, message_id=message_id)
+        mention_bio_link(chat_id, sender, message_id)
         BIO_WATCH.pop(uid, None)
         save_state()
         return True
@@ -2132,6 +2152,7 @@ def webhook():
             ask_owner(chat_id, chat_title, member, "لينك في البايو", detail,
                       mute=False, ban=False, source=source,
                       message_id=msg.get("message_id"))
+            mention_bio_link(chat_id, member, msg.get("message_id"))
         elif not bio.strip():
             # Hidden or empty bio: cannot tell which. Watch closely.
             BIO_WATCH[member["id"]] = {"chat_id": chat_id, "last_check": 0}
