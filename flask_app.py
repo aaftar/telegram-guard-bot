@@ -767,44 +767,18 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True,
         f"🔢 دي المخالفة رقم: {OFFENSES[user['id']]}\n"
         f"📝 التفاصيل: {html.escape(detail)}\n"
         f"🎂 الحساب: {approx_account_age(user['id'])} (تقريبي)\n\n"
-        "أحظره قد إيه؟"
+        "تختار إيه؟"
     )
     base = f"{chat_id}:{user['id']}"
+    # Owner's order 2026-12-26: report buttons are ONLY these two.
     keyboard = {
         "inline_keyboard": [
             [
-                {"text": "حظر ساعة", "callback_data": f"ban1h:{base}"},
-                {"text": "حظر يوم", "callback_data": f"ban1d:{base}"},
-                {"text": "حظر أسبوع", "callback_data": f"ban7d:{base}"},
-            ],
-            [
-                {"text": "حظر دائم", "callback_data": f"banperm:{base}"},
-                {"text": "حظر من كل الجروبات", "callback_data": f"banglobal:{base}"},
-            ],
-            [
-                {"text": "كتم ساعة", "callback_data": f"mute1h:{base}"},
-                {"text": "كتم يوم", "callback_data": f"mute1d:{base}"},
+                {"text": "حظر عام", "callback_data": f"banglobal:{base}"},
                 {"text": "كتم عام", "callback_data": f"muteglobal:{base}"},
-            ],
-            [
-                {"text": "تجاهل وفك الكتم", "callback_data": f"ignore:{base}"},
             ],
         ]
     }
-    if source and source.get("id"):
-        PENDING_SOURCES[f"{chat_id}:{source['id']}"] = source
-        keyboard["inline_keyboard"].append([
-            {"text": "🚫 حظر المصدر نفسه",
-             "callback_data": f"bansrc:{chat_id}:{source['id']}"}])
-        save_state()
-    if message_id:
-        row = [{"text": "🗑 مسح الرسالة",
-                "callback_data": f"delmsg:{chat_id}:{message_id}"}]
-        cid = str(chat_id)
-        if cid.startswith("-100"):
-            row.append({"text": "↗️ روح للرسالة",
-                        "url": f"https://t.me/c/{cid[4:]}/{message_id}"})
-        keyboard["inline_keyboard"].append(row)
     notify_admins(text, keyboard, parse_mode="HTML")
 
 
