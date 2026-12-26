@@ -1,31 +1,37 @@
-# Telegram Guard Bot - PythonAnywhere (webhook) version
-# Detects: link in a new member's bio, banned word in a message.
-# Mutes the offender immediately, deletes banned-word messages,
-# and sends the owner a report with buttons:
-# ban 1 hour / 1 day / 1 week / permanent / ignore (unmute).
+# Telegram Guard Bot - Vercel (webhook) version
+# Always automatic: bio link, banned word (report first, no delete/mute),
+# forwards, phone numbers. Reports go to the owner's private chat only,
+# with buttons: ban 1h/1d/1w/permanent/global, ignore, delete message.
+# No captcha, never locks the group automatically. Arabic owner commands.
 
+import hmac
 import json
 import os
+from collections import deque
 import random
 import re
 import time
 from datetime import datetime, timedelta, timezone
+try:
+    from zoneinfo import ZoneInfo
+    CAIRO = ZoneInfo("Africa/Cairo")
+except Exception:
+    CAIRO = timezone(timedelta(hours=2))
 
 import requests
 from flask import Flask, request
 
-# ====== EDIT THESE THREE LINES ======
+# Token comes from the environment only (Vercel env var, never in code).
 BOT_TOKEN = os.environ.get("BOT_TOKEN") or os.environ.get("bot_token", "")
 BANNED_WORDS = ["لبن"]
 OWNER_ID = 894027185
-# ====================================
+WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "")
 
 API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 LINK_RE = re.compile(
     r"(https?://|www\.|t\.me/|telegram\.me/|\b\w+\.(com|net|org|io|me|co|xyz|info|site|online)\b|@\w{4,})",
     re.IGNORECASE,
 )
-CAIRO = timezone(timedelta(hours=2))
 MUTE_PERMS = {
     "can_send_messages": False,
     "can_send_audios": False,
@@ -75,6 +81,8 @@ REMINDERS = []         # {at: timestamp, text}
 TEMP_ADMINS = {}       # (chat_id, user_id) -> expiry timestamp
 BLOCK_LANG = {}        # chat_id -> "english" or "arabic"
 BOT_ON = [True]        # master switch, owner controls it
+SEEN_UPDATES = deque(maxlen=1000)  # recent update_ids (retry dedup)
+SEEN_SET = set()
 AUTO_EXTRA = [False]   # extra automatic protections: OFF unless owner enables
 # Always automatic (owner's order): bio link, banned words, forwards, phone numbers
 
@@ -91,7 +99,9 @@ def squashed(text):
     return re.sub(r"[^\w\u0600-\u06FF]", "", normalize(text))
 
 # ---- Persistence: survive restarts ----
-STATE_FILE = "/tmp/state.json"
+STATE_FILE = ("/tmp/state.json" if os.environ.get("VERCEL")
+              else os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "state.json"))
 
 def save_state():
     try:
@@ -101,6 +111,10 @@ def save_state():
             "blocked": {k: list(v) for k, v in BLOCKED.items()},
             "whitelist": list(WHITELIST), "words": BANNED_WORDS,
             "groups": GROUP_NAMES, "points": POINTS, "triggers": TRIGGERS, "goodbye": GOODBYE, "rep": REP, "alert_words": ALERT_WORDS, "scheduled": SCHEDULED, "block_lang": BLOCK_LANG,
+            "bot_on": BOT_ON[0], "auto_extra": AUTO_EXTRA[0],
+            "watched": list(WATCHED), "slow_users": SLOW_USERS,
+            "temp_admins": [[c, u, e] for (c, u), e in TEMP_ADMINS.items()],
+            "reminders": REMINDERS, "daily": DAILY,
         }
         with open(STATE_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False)
@@ -129,6 +143,14 @@ def load_state():
         ALERT_WORDS[:] = d.get("alert_words", [])
         SCHEDULED[:] = d.get("scheduled", [])
         BLOCK_LANG.update({int(k): v for k, v in d.get("block_lang", {}).items()})
+        BOT_ON[0] = d.get("bot_on", True)
+        AUTO_EXTRA[0] = d.get("auto_extra", False)
+        WATCHED.update(d.get("watched", []))
+        SLOW_USERS.update({int(k): v for k, v in d.get("slow_users", {}).items()})
+        TEMP_ADMINS.update({(c, u): e for c, u, e in d.get("temp_admins", [])})
+        REMINDERS[:] = d.get("reminders", [])
+        if d.get("daily"):
+            DAILY.update(d["daily"])
     except Exception:
         pass
 
@@ -139,15 +161,33 @@ app = Flask(__name__)
 
 def tg(method, **params):
     try:
-        return requests.post(f"{API}/{method}", json=params, timeout=10).json()
-    except Exception:
+        r = requests.post(f"{API}/{method}", json=params, timeout=10).json()
+        if not r.get("ok"):
+            print(f"TG FAIL {method}: {r.get('description', r)}", flush=True)
+        return r
+    except Exception as e:
+        print(f"TG ERROR {method}: {e}", flush=True)
         return {}
 
 
+ADMIN_CACHE = {}  # (chat_id, user_id) -> (is_admin, timestamp)
+
 def is_admin(chat_id, user_id):
+    hit = ADMIN_CACHE.get((chat_id, user_id))
+    if hit and time.time() - hit[1] < 60:
+        return hit[0]
     r = tg("getChatMember", chat_id=chat_id, user_id=user_id)
-    status = r.get("result", {}).get("status", "")
-    return status in ("creator", "administrator")
+    status = (r.get("result") or {}).get("status", "")
+    result = status in ("creator", "administrator")
+    ADMIN_CACHE[(chat_id, user_id)] = (result, time.time())
+    return result
+
+
+@app.after_request
+def _persist(response):
+    if request.path == "/webhook" and request.method == "POST":
+        save_state()
+    return response
 
 
 
@@ -210,9 +250,15 @@ def translate_command(msg):
         return False
     return True
 
+def banned_hit(text):
+    return next((w for w in BANNED_WORDS if w and
+                 (normalize(w) in normalize(text) or
+                  squashed(w) in squashed(text))), None)
+
 def ask_owner(chat_id, chat_title, user, reason, detail, mute=True, message_id=None):
-    if not OWNER_ID or is_admin(chat_id, user["id"]):
+    if not OWNER_ID or not user.get("id") or is_admin(chat_id, user["id"]):
         return
+    detail = str(detail)[:3000]
     if mute:
         tg("restrictChatMember", chat_id=chat_id, user_id=user["id"],
            permissions=MUTE_PERMS)
@@ -247,6 +293,11 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True, message_id=N
                 {"text": "حظر من كل الجروبات", "callback_data": f"banglobal:{base}"},
             ],
             [
+                {"text": "كتم ساعة", "callback_data": f"mute1h:{base}"},
+                {"text": "كتم يوم", "callback_data": f"mute1d:{base}"},
+                {"text": "كتم عام", "callback_data": f"muteglobal:{base}"},
+            ],
+            [
                 {"text": "تجاهل وفك الكتم", "callback_data": f"ignore:{base}"},
             ],
         ]
@@ -259,24 +310,26 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True, message_id=N
 
 
 def handle_callback(cb):
-    parts = cb.get("data", "").split(":")
-    if len(parts) != 3:
-        return
-    action, chat_id, user_id = parts[0], int(parts[1]), int(parts[2])
-    msg = cb.get("message") or {}
-
     if (cb.get("from") or {}).get("id") != OWNER_ID:
         return
+    parts = (cb.get("data") or "").split(":")
+    if len(parts) != 3:
+        return
+    try:
+        action, chat_id, user_id = parts[0], int(parts[1]), int(parts[2])
+    except ValueError:
+        return
+    msg = cb.get("message") or {}
 
     if action == "delmsg":
         tg("deleteMessage", chat_id=chat_id, message_id=user_id)
-        tg("answerCallbackQuery", callback_query_id=cb["id"],
+        tg("answerCallbackQuery", callback_query_id=cb.get("id"),
            text="✅ الرسالة اتمسحت")
         return
     if action in ("bcsend", "bccancel"):
         bc = PENDING_BC.pop(OWNER_ID, None)
         if action == "bccancel" or not bc:
-            tg("answerCallbackQuery", callback_query_id=cb["id"],
+            tg("answerCallbackQuery", callback_query_id=cb.get("id"),
                text="اتلغى")
             return
         ok, fail = [], []
@@ -296,7 +349,7 @@ def handle_callback(cb):
                        disable_notification=True)
             else:
                 fail.append(GROUP_NAMES.get(gid, str(gid)))
-        tg("answerCallbackQuery", callback_query_id=cb["id"], text="✅ اتبعت")
+        tg("answerCallbackQuery", callback_query_id=cb.get("id"), text="✅ اتبعت")
         tg("sendMessage", chat_id=OWNER_ID,
            text=f"📢 البث خلص\n✅ وصل: {len(ok)}"
                 + ("\n" + "\n".join("• " + g for g in ok) if ok else "")
@@ -310,9 +363,13 @@ def handle_callback(cb):
         "ban7d": "✅ اتحظر أسبوع",
         "banperm": "✅ اتحظر حظر دائم",
         "banglobal": "✅ اتحظر من كل الجروبات",
+        "mute1h": "🔇 اتكتم ساعة",
+        "mute1d": "🔇 اتكتم يوم",
+        "muteglobal": "🔇 اتكتم كتم عام في كل الجروبات",
         "ignore": "👌 تم التجاهل وفك الكتم",
     }
     durations = {"ban1h": 3600, "ban1d": 86400, "ban7d": 7 * 86400}
+    mute_durations = {"mute1h": 3600, "mute1d": 86400}
     if action in durations:
         tg("banChatMember", chat_id=chat_id, user_id=user_id,
            until_date=int(time.time()) + durations[action])
@@ -321,11 +378,20 @@ def handle_callback(cb):
     elif action == "banglobal":
         for gid in KNOWN_GROUPS | {chat_id}:
             tg("banChatMember", chat_id=gid, user_id=user_id)
+    elif action in mute_durations:
+        tg("restrictChatMember", chat_id=chat_id, user_id=user_id,
+           permissions=MUTE_PERMS,
+           until_date=int(time.time()) + mute_durations[action])
+    elif action == "muteglobal":
+        # Mute in every group the bot knows about, with no expiry.
+        for gid in KNOWN_GROUPS | {chat_id}:
+            tg("restrictChatMember", chat_id=gid, user_id=user_id,
+               permissions=MUTE_PERMS)
     elif action == "ignore":
         tg("restrictChatMember", chat_id=chat_id, user_id=user_id,
            permissions=FULL_PERMS)
 
-    tg("answerCallbackQuery", callback_query_id=cb["id"],
+    tg("answerCallbackQuery", callback_query_id=cb.get("id"),
        text=labels.get(action, "تم"))
     if msg.get("message_id"):
         tg("editMessageText", chat_id=OWNER_ID, message_id=msg["message_id"],
@@ -348,16 +414,52 @@ def home():
 
 @app.route("/setup", methods=["GET"])
 def setup():
+    # When a secret is configured, /setup must not be publicly usable:
+    # require it via ?secret=... or the X-Setup-Secret header.
+    if WEBHOOK_SECRET:
+        given = (request.args.get("secret")
+                 or request.headers.get("X-Setup-Secret") or "")
+        if not hmac.compare_digest(given, WEBHOOK_SECRET):
+            return "forbidden", 403
     # Visit this page once to connect Telegram to this app.
     url = request.host_url.rstrip("/") + "/webhook"
-    r = tg("setWebhook", url=url,
-           allowed_updates=["message", "edited_message", "callback_query", "my_chat_member", "chat_join_request"])
+    params = {"url": url,
+              "allowed_updates": ["message", "edited_message", "callback_query", "my_chat_member", "chat_join_request"]}
+    if WEBHOOK_SECRET:
+        params["secret_token"] = WEBHOOK_SECRET
+    r = tg("setWebhook", **params)
     return f"Webhook set to {url}: {r.get('description', r)}"
 
 
 @app.route("/webhook", methods=["POST"])
 def webhook():
+    if WEBHOOK_SECRET and request.headers.get(
+            "X-Telegram-Bot-Api-Secret-Token") != WEBHOOK_SECRET:
+        return "forbidden", 403
     update = request.get_json(silent=True) or {}
+
+    # Dedup: Telegram retries must not duplicate reports/actions.
+    uid = update.get("update_id")
+    if isinstance(uid, int):
+        if uid in SEEN_SET:
+            return "ok"
+        if len(SEEN_UPDATES) == SEEN_UPDATES.maxlen:
+            SEEN_SET.discard(SEEN_UPDATES[0])
+        SEEN_UPDATES.append(uid)
+        SEEN_SET.add(uid)
+
+    # Master switch: when off, NOTHING runs (callbacks, promotion,
+    # join requests, protections) except the owner's تشغيل.
+    if not BOT_ON[0]:
+        m = update.get("message") or {}
+        words = (m.get("text") or "").strip().lstrip("/").split()
+        is_on = bool(words) and AR_COMMANDS.get(
+            "_".join(words[:2])) == "on" or (
+            bool(words) and AR_COMMANDS.get(words[0]) == "on")
+        if is_on and (m.get("from") or {}).get("id") == OWNER_ID:
+            BOT_ON[0] = True
+            tg("sendMessage", chat_id=OWNER_ID, text="✅ البوت اشتغل")
+        return "ok"
 
     if "callback_query" in update:
         handle_callback(update["callback_query"])
@@ -365,9 +467,14 @@ def webhook():
 
     # Bot added to a group / made admin: promote the owner there
     if "my_chat_member" in update:
-        chat_id = (update["my_chat_member"].get("chat") or {}).get("id")
-        if chat_id and OWNER_ID:
-            promote_owner(chat_id)
+        mcm = update["my_chat_member"]
+        mchat = mcm.get("chat") or {}
+        status = (mcm.get("new_chat_member") or {}).get("status")
+        if mchat.get("id") and mchat.get("type") in ("group", "supergroup"):
+            KNOWN_GROUPS.add(mchat["id"])
+            GROUP_NAMES[mchat["id"]] = mchat.get("title") or "جروب بدون اسم"
+            if OWNER_ID and status in ("member", "administrator"):
+                promote_owner(mchat["id"])
         return "ok"
 
     # Join requests: screen bio before approving
@@ -375,7 +482,24 @@ def webhook():
         jr = update["chat_join_request"]
         jchat = jr.get("chat") or {}
         juser = jr.get("from") or {}
-        info = tg("getChat", chat_id=juser["id"]).get("result", {})
+        if not jchat.get("id") or not juser.get("id"):
+            return "ok"
+        # Owner / whitelist are exempt from screening.
+        if juser["id"] == OWNER_ID or juser["id"] in WHITELIST:
+            tg("approveChatJoinRequest", chat_id=jchat["id"],
+               user_id=juser["id"])
+            return "ok"
+        r = tg("getChat", chat_id=juser["id"])
+        info = r.get("result") if isinstance(r, dict) else None
+        if not r.get("ok") or not isinstance(info, dict):
+            # Could not check the bio: never auto-approve blind.
+            # Leave the request pending and tell the owner.
+            if OWNER_ID:
+                tg("sendMessage", chat_id=OWNER_ID,
+                   text=f"🚪 طلب دخول {juser.get('first_name','')} "
+                        f"لـ {jchat.get('title','')} ما قدرتش أفحص البايو، "
+                        f"سبته معلّق لحد ما تقرر بنفسك.")
+            return "ok"
         bio = info.get("bio", "") or ""
         if LINK_RE.search(bio):
             tg("declineChatJoinRequest", chat_id=jchat["id"],
@@ -389,24 +513,52 @@ def webhook():
                user_id=juser["id"])
         return "ok"
 
-    if "edited_message" in update and not AUTO_EXTRA[0]:
-        return "ok"
-    # Edited message: report before/after to the owner
-    if "edited_message" in update and AUTO_EXTRA[0]:
-        em = update["edited_message"]
+    if "edited_message" in update:
+        em = update["edited_message"] or {}
         echat = em.get("chat") or {}
         esender = em.get("from") or {}
         old = MSG_CACHE.get((echat.get("id"), em.get("message_id")))
         new_text = em.get("text") or em.get("caption") or ""
-        if old and OWNER_ID and esender.get("id") != OWNER_ID:
+        if new_text:
+            MSG_CACHE[(echat.get("id"), em.get("message_id"))] = (
+                esender.get("first_name", ""), new_text)
+        # Always-on protections apply to edits too: a message edited
+        # INTO a banned word/phone must not slip through. Banned word
+        # stays report-first (no delete/mute) per the owner's rule.
+        if (echat.get("type") in ("group", "supergroup") and esender.get("id")
+                and not esender.get("is_bot")
+                and esender.get("id") != OWNER_ID
+                and esender.get("id") not in WHITELIST and new_text):
+            etitle = echat.get("title") or "جروب بدون اسم"
+            hit = banned_hit(new_text)
+            if hit:
+                ask_owner(echat["id"], etitle, esender,
+                          f"كلمة ممنوعة بعد تعديل الرسالة: {hit}",
+                          new_text, mute=False,
+                          message_id=em.get("message_id"))
+                return "ok"
+            if re.search(r"(\+?\d[\d\s\-]{8,}\d)", new_text) \
+                    and not is_admin(echat["id"], esender["id"]):
+                tg("deleteMessage", chat_id=echat["id"],
+                   message_id=em.get("message_id"))
+                ask_owner(echat["id"], etitle, esender,
+                          "رقم تليفون بعد تعديل الرسالة", new_text[:200])
+                return "ok"
+            if AUTO_EXTRA[0] and MSG_LINK_RE.search(new_text) \
+                    and not is_admin(echat["id"], esender["id"]):
+                tg("deleteMessage", chat_id=echat["id"],
+                   message_id=em.get("message_id"))
+                ask_owner(echat["id"], etitle, esender,
+                          "لينك بعد تعديل الرسالة", new_text[:200])
+                return "ok"
+        # Extra protection: report before/after to the owner
+        if AUTO_EXTRA[0] and old and OWNER_ID \
+                and esender.get("id") != OWNER_ID:
             tg("sendMessage", chat_id=OWNER_ID,
                text=f"✏️ رسالة اتعدلت في {echat.get('title', '')}\n"
                     f"من: {esender.get('first_name', '')} "
                     f"(@{esender.get('username', 'مفيش')})\n"
                     f"قبل: {old[1]}\nبعد: {new_text}")
-        if new_text:
-            MSG_CACHE[(echat.get("id"), em.get("message_id"))] = (
-                esender.get("first_name", ""), new_text)
         return "ok"
 
     msg = update.get("message") or {}
@@ -415,6 +567,12 @@ def webhook():
         "_".join(raw_text.split()[:2]) in AR_COMMANDS or \
         (raw_text.split() and raw_text.split()[0] in AR_COMMANDS)
     sender_id = (msg.get("from") or {}).get("id")
+    if raw_text == "/start" and sender_id == OWNER_ID \
+            and (msg.get("chat") or {}).get("type") == "private":
+        tg("sendMessage", chat_id=OWNER_ID,
+           text="أهلًا بيك 👋 البوت شغال. اكتب جروباتي أو احصائيات أو ملخص، "
+                "وكل الأوامر بالعربي.")
+        return "ok"
     # Nothing runs except by the owner's command
     if is_command and sender_id != OWNER_ID:
         return "ok"
@@ -423,6 +581,33 @@ def webhook():
     # Master switch: when off, only owner's تشغيل works
     if not BOT_ON[0] and (msg.get("text") or "").strip() != "/on":
         return "ok"
+    today = datetime.now(CAIRO).strftime("%Y-%m-%d")
+    if DAILY["date"] != today:
+        DAILY.update({"date": today, "joins": 0, "offenses": 0,
+                      "messages": 0})
+    # Lazy sweeps: scheduled posts, reminders, temp admins
+    hhmm = datetime.now(CAIRO).strftime("%H:%M")
+    for job in SCHEDULED:
+        if job["time"] == hhmm and job.get("sent_date") != DAILY["date"]:
+            job["sent_date"] = DAILY["date"]
+            for gid in KNOWN_GROUPS:
+                tg("sendMessage", chat_id=gid, text=job["text"])
+            save_state()
+    for rem in list(REMINDERS):
+        if time.time() >= rem["at"]:
+            tg("sendMessage", chat_id=OWNER_ID, text="⏰ " + rem["text"])
+            REMINDERS.remove(rem)
+    for (cid, uid), exp in list(TEMP_ADMINS.items()):
+        if time.time() >= exp:
+            tg("promoteChatMember", chat_id=cid, user_id=uid,
+               can_manage_chat=False, can_delete_messages=False,
+               can_restrict_members=False, can_promote_members=False,
+               can_change_info=False, can_invite_users=False,
+               can_pin_messages=False)
+            del TEMP_ADMINS[(cid, uid)]
+            tg("sendMessage", chat_id=OWNER_ID,
+               text="⏳ صلاحيات مشرف مؤقت انتهت واتشالت")
+
     chat = msg.get("chat") or {}
     chat_id = chat.get("id")
     chat_title = chat.get("title") or "جروب بدون اسم"
@@ -446,13 +631,18 @@ def webhook():
                     f"المخالفين المسجلين: {len(OFFENSES)}\n"
                     f"إجمالي المخالفات: {sum(OFFENSES.values())}")
         elif text.startswith("/addword "):
-            BANNED_WORDS.append(text[len("/addword "):].strip())
+            w = text[len("/addword "):].strip()
+            if w and w not in BANNED_WORDS:
+                BANNED_WORDS.append(w)
             tg("sendMessage", chat_id=OWNER_ID, text="✅ اتضافت")
         elif text.startswith("/delword "):
             w = text[len("/delword "):].strip()
             if w in BANNED_WORDS:
                 BANNED_WORDS.remove(w)
-            tg("sendMessage", chat_id=OWNER_ID, text="✅ اتشالت")
+                tg("sendMessage", chat_id=OWNER_ID, text="✅ اتشالت")
+            else:
+                tg("sendMessage", chat_id=OWNER_ID,
+                   text="الكلمة دي مش في الممنوعات أصلًا")
         elif text.strip() == "/words":
             tg("sendMessage", chat_id=OWNER_ID,
                text="الكلمات الممنوعة:\n" + "\n".join(BANNED_WORDS))
@@ -460,7 +650,7 @@ def webhook():
             top = sorted(OFFENSES.items(), key=lambda x: -x[1])[:10]
             tg("sendMessage", chat_id=OWNER_ID,
                text="أكتر مخالفين:\n" +
-                    "\n".join(f"{uid}: {n}" for uid, n in top) or "مفيش")
+                    ("\n".join(f"{uid}: {n}" for uid, n in top) or "مفيش"))
         elif text.strip() == "/off":
             BOT_ON[0] = False
             tg("sendMessage", chat_id=OWNER_ID,
@@ -506,7 +696,8 @@ def webhook():
             gname, body = [p.strip() for p in text[5:].split("|", 1)]
             sent = False
             for gid, title in GROUP_NAMES.items():
-                if gname.lower() in title.lower():
+                # Empty name must never match (it would hit every group)
+                if gname and body and gname.lower() in title.lower():
                     tg("sendMessage", chat_id=gid, text=body)
                     sent = True
             tg("sendMessage", chat_id=OWNER_ID,
@@ -519,15 +710,21 @@ def webhook():
                text=f"🕐 هتتبعت كل يوم الساعة {when} بتوقيت القاهرة لكل الجروبات")
         elif text.startswith("/remind "):
             parts = text[8:].split(None, 1)
-            if len(parts) == 2 and parts[0][:-1].isdigit():
-                mins = int(parts[0][:-1]) * (60 if parts[0].endswith("h") else 1)
+            m = re.fullmatch(r"(\d+)(h|m)?", parts[0]) if parts else None
+            if len(parts) == 2 and m:
+                # Bare number = minutes (فكرني 10 = 10 minutes, not 1)
+                mins = int(m.group(1)) * (60 if m.group(2) == "h" else 1)
                 REMINDERS.append({"at": time.time() + mins * 60,
                                   "text": parts[1]})
                 tg("sendMessage", chat_id=OWNER_ID,
                    text=f"⏰ هفكرك بعد {mins} دقيقة")
+            else:
+                tg("sendMessage", chat_id=OWNER_ID,
+                   text="اكتب فكرني وبعدها عدد الدقايق وبعدين النص، "
+                        "مثال: فكرني 10 اتصل بفلان")
         elif text.strip() == "/export":
             rows = ["user_id,points,rep,offenses,warns"]
-            for uid in set(POINTS) | set(OFFENSES):
+            for uid in set(POINTS) | set(OFFENSES) | set(REP) | set(WARNS):
                 rows.append(f"{uid},{POINTS.get(uid,0)},{REP.get(uid,0)},"
                             f"{OFFENSES.get(uid,0)},{WARNS.get(uid,0)}")
             try:
@@ -562,36 +759,14 @@ def webhook():
                    reply_markup={"inline_keyboard": [[
                        {"text": "✅ ابعت", "callback_data": "bcsend:0:0"},
                        {"text": "❌ إلغاء", "callback_data": "bccancel:0:0"}]]})
+        elif text.strip().startswith("/"):
+            tg("sendMessage", chat_id=OWNER_ID,
+               text="الأمر ده مش من أوامر الخاص أو ناقصه حاجة. "
+                    "أوامر الخاص: جروباتي، احصائيات، بث، ضيف كلمة، "
+                    "شيل كلمة، الكلمات، المخالفين، ملخص، حالة، "
+                    "تفعيل الحماية، تعطيل الحماية، ايقاف، تشغيل")
         return "ok"
 
-    # Lazy sweeps: scheduled posts, reminders, temp admins
-    cairo_now = time.gmtime(time.time() + 2 * 3600)
-    hhmm = time.strftime("%H:%M", cairo_now)
-    for job in SCHEDULED:
-        if job["time"] == hhmm and job.get("sent_date") != DAILY["date"]:
-            job["sent_date"] = DAILY["date"]
-            for gid in KNOWN_GROUPS:
-                tg("sendMessage", chat_id=gid, text=job["text"])
-            save_state()
-    for rem in list(REMINDERS):
-        if time.time() >= rem["at"]:
-            tg("sendMessage", chat_id=OWNER_ID, text="⏰ " + rem["text"])
-            REMINDERS.remove(rem)
-    for (cid, uid), exp in list(TEMP_ADMINS.items()):
-        if time.time() >= exp:
-            tg("promoteChatMember", chat_id=cid, user_id=uid,
-               can_manage_chat=False, can_delete_messages=False,
-               can_restrict_members=False, can_promote_members=False,
-               can_change_info=False, can_invite_users=False,
-               can_pin_messages=False)
-            del TEMP_ADMINS[(cid, uid)]
-            tg("sendMessage", chat_id=OWNER_ID,
-               text="⏳ صلاحيات مشرف مؤقت انتهت واتشالت")
-
-    today = time.strftime("%Y-%m-%d")
-    if DAILY["date"] != today:
-        DAILY.update({"date": today, "joins": 0, "offenses": 0,
-                      "messages": 0})
     if msg.get("new_chat_members"):
         DAILY["joins"] += len(msg["new_chat_members"])
     if text and chat.get("type") in ("group", "supergroup"):
@@ -659,7 +834,10 @@ def webhook():
     # Owner command: reply to a member's message with /promote to make
     # them an admin, or /demote to remove admin rights.
     sender = msg.get("from") or {}
-    text = msg.get("text") or msg.get("caption") or ""
+    # Commands execute from TEXT only, never from a photo caption.
+    # Protections below still scan the caption via scan_text.
+    text = msg.get("text") or ""
+    scan_text = text or msg.get("caption") or ""
     reply = msg.get("reply_to_message") or {}
     target = reply.get("from") or {}
     if sender.get("id") == OWNER_ID and text.strip() in ("/lock", "/unlock"):
@@ -715,7 +893,7 @@ def webhook():
             tg("sendMessage", chat_id=chat_id, text="👢 اتطرد")
             return "ok"
         if cmd == "/mute" and tid:
-            hours = int(arg) if arg.isdigit() else 1
+            hours = min(int(arg), 720) if arg.isdigit() else 1
             tg("restrictChatMember", chat_id=chat_id, user_id=tid,
                permissions=MUTE_PERMS,
                until_date=int(time.time()) + hours * 3600)
@@ -731,7 +909,8 @@ def webhook():
             tg("sendMessage", chat_id=chat_id,
                text=f"⚠️ تحذير {WARNS[tid]}/3")
             if WARNS[tid] >= 3:
-                ask_owner(chat_id, chat_title, target, "3 تحذيرات", "")
+                ask_owner(chat_id, chat_title, target, "3 تحذيرات", "",
+                          mute=False)
             return "ok"
         if cmd == "/unwarn" and tid:
             WARNS[tid] = 0
@@ -811,7 +990,7 @@ def webhook():
             return "ok"
         if cmd == "/clean" and arg.isdigit():
             start = msg["message_id"]
-            for mid in range(start, start - int(arg) - 1, -1):
+            for mid in range(start, start - min(int(arg), 100) - 1, -1):
                 tg("deleteMessage", chat_id=chat_id, message_id=mid)
             return "ok"
         if cmd == "/poll" and "|" in arg:
@@ -857,7 +1036,7 @@ def webhook():
             tg("sendMessage", chat_id=chat_id, text="✅ رسالة الوداع اتحفظت")
             return "ok"
         if cmd == "/invitelink":
-            limit = int(arg) if arg.isdigit() else 1
+            limit = min(int(arg), 1000) if arg.isdigit() else 1
             r = tg("createChatInviteLink", chat_id=chat_id,
                    member_limit=limit,
                    expire_date=int(time.time()) + 86400)
@@ -885,7 +1064,7 @@ def webhook():
             SLOW_USERS.pop(tid, None)
             return "ok"
         if cmd == "/tempadmin" and tid:
-            hours = int(arg) if arg.isdigit() else 2
+            hours = min(int(arg), 720) if arg.isdigit() else 2
             tg("promoteChatMember", chat_id=chat_id, user_id=tid,
                can_manage_chat=True, can_delete_messages=True,
                can_restrict_members=True, can_change_info=True,
@@ -911,7 +1090,13 @@ def webhook():
             tg("sendMessage", chat_id=chat_id, text=f"🌐 قفل اللغة: {arg}")
             return "ok"
         if cmd == "/unpin":
-            tg("unpinAllChatMessages", chat_id=chat_id)
+            # Unpin only the replied-to message, or the latest pin —
+            # never all pins at once.
+            if reply.get("message_id"):
+                tg("unpinChatMessage", chat_id=chat_id,
+                   message_id=reply["message_id"])
+            else:
+                tg("unpinChatMessage", chat_id=chat_id)
             return "ok"
 
     # ===== Member commands =====
@@ -938,7 +1123,7 @@ def webhook():
         if n >= 5:
             VOTES.pop(key, None)
             ask_owner(chat_id, chat_title, target,
-                      "تصويت الأعضاء على كتمه", "5 أعضاء صوتوا")
+                      "تصويت الأعضاء على كتمه", "5 أعضاء صوتوا", mute=False)
         return "ok"
     if text.strip() == "/points" and sender:
         p = POINTS.get(sender["id"], 0)
@@ -979,29 +1164,32 @@ def webhook():
             tg("deleteMessage", chat_id=chat_id, message_id=msg["message_id"])
             ask_owner(chat_id, chat_title, sender, f"وسائط ممنوعة: {media}", "")
             return "ok"
-        if text and not is_admin(chat_id, sender["id"]):
+        # Banned-word and forward rules run later and must win:
+        # banned = report first (no delete/mute), forward = own report.
+        if scan_text and not msg.get("forward_origin") and not banned_hit(scan_text) \
+                and not is_admin(chat_id, sender["id"]):
             reason = None
-            if len(text) > 1000:
+            if len(scan_text) > 1000:
                 reason = "رسالة طويلة جدًا"
-            elif text.count("@") >= 5:
+            elif scan_text.count("@") >= 5:
                 reason = "منشن سبام"
-            elif text.count("#") >= 5:
+            elif scan_text.count("#") >= 5:
                 reason = "هاشتاج سبام"
-            elif sum(1 for c in text if ord(c) > 0x1F300) >= 20:
+            elif sum(1 for c in scan_text if ord(c) > 0x1F300) >= 20:
                 reason = "إيموجي سبام"
             key = (chat_id, sender["id"])
-            LAST_MSGS[key] = (LAST_MSGS.get(key, []) + [text])[-3:]
+            LAST_MSGS[key] = (LAST_MSGS.get(key, []) + [scan_text])[-3:]
             if len(LAST_MSGS[key]) == 3 and len(set(LAST_MSGS[key])) == 1:
                 reason = "تكرار نفس الرسالة"
                 LAST_MSGS[key] = []
-            low = normalize(text)
+            low = normalize(scan_text)
             lang = BLOCK_LANG.get(chat_id)
-            if lang == "english" and re.search(r"[a-zA-Z]{4,}", text) \
-                    and not re.search(r"[\u0600-\u06FF]", text):
+            if lang == "english" and re.search(r"[a-zA-Z]{4,}", scan_text) \
+                    and not re.search(r"[\u0600-\u06FF]", scan_text):
                 reason = "لغة ممنوعة في الجروب"
-            elif lang == "arabic" and re.search(r"[\u0600-\u06FF]{4,}", text):
+            elif lang == "arabic" and re.search(r"[\u0600-\u06FF]{4,}", scan_text):
                 reason = "لغة ممنوعة في الجروب"
-            if re.search(r"(\+?\d[\d\s\-]{8,}\d)", text):
+            if re.search(r"(\+?\d[\d\s\-]{8,}\d)", scan_text):
                 reason = "رقم تليفون في الرسالة"
             elif re.search(r"[\w.]+@[\w.]+\.[a-z]{2,}", low):
                 reason = "إيميل في الرسالة"
@@ -1012,7 +1200,7 @@ def webhook():
                 reason = "رسالة نصب محتملة"
             fkey = (chat_id, sender["id"])
             FIRST_MSGS[fkey] = FIRST_MSGS.get(fkey, 0) + 1
-            if FIRST_MSGS[fkey] <= 3 and "@" in text and not reason:
+            if FIRST_MSGS[fkey] <= 3 and "@" in scan_text and not reason:
                 reason = "منشن في أول رسايل العضو"
             if reason and not AUTO_EXTRA[0] \
                     and reason != "رقم تليفون في الرسالة" \
@@ -1020,7 +1208,7 @@ def webhook():
                 reason = None
             if reason:
                 tg("deleteMessage", chat_id=chat_id, message_id=msg["message_id"])
-                ask_owner(chat_id, chat_title, sender, reason, text[:200])
+                ask_owner(chat_id, chat_title, sender, reason, scan_text[:200])
                 return "ok"
         # Dangerous files
         doc = msg.get("document") or {}
@@ -1031,9 +1219,9 @@ def webhook():
             ask_owner(chat_id, chat_title, sender, "ملف خطر", fname)
             return "ok"
         # Auto-reply triggers
-        if text:
+        if scan_text:
             for kw, reply_text in TRIGGERS.items():
-                if kw in normalize(text):
+                if kw in normalize(scan_text):
                     tg("sendMessage", chat_id=chat_id, text=reply_text)
                     break
 
@@ -1042,7 +1230,7 @@ def webhook():
         if member.get("id") == OWNER_ID:
             promote_owner(chat_id)
             continue
-        if member.get("is_bot"):
+        if member.get("is_bot") or member.get("id") in WHITELIST:
             continue
         info = tg("getChat", chat_id=member["id"]).get("result", {})
         bio = info.get("bio", "") or ""
@@ -1091,7 +1279,8 @@ def webhook():
     # 2) Banned word: delete the message, mute, ask the owner
     text = msg.get("text") or msg.get("caption") or ""
     sender = msg.get("from") or {}
-    if sender and not sender.get("is_bot") and sender.get("id") != OWNER_ID:
+    if sender and not sender.get("is_bot") and sender.get("id") != OWNER_ID \
+            and sender.get("id") not in WHITELIST:
         # Anti-flood: 6+ messages in 10 seconds
         key = (chat_id, sender["id"])
         now_ts = time.time()
@@ -1126,9 +1315,7 @@ def webhook():
             return "ok"
 
         if text:
-            hit = next((w for w in BANNED_WORDS if w and
-                        (normalize(w) in normalize(text) or
-                         squashed(w) in squashed(text))), None)
+            hit = banned_hit(text)
             if hit:
                 ask_owner(chat_id, chat_title, sender, f"كلمة ممنوعة: {hit}",
                           text, mute=False, message_id=msg["message_id"])
