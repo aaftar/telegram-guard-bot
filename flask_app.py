@@ -26,7 +26,7 @@ from flask import Flask, request
 
 # Token comes from the environment only (Vercel env var, never in code).
 BOT_TOKEN = os.environ.get("BOT_TOKEN") or os.environ.get("bot_token", "")
-BANNED_WORDS = ["لبن"]
+BANNED_WORDS = []  # owner order 2026-12-26: all banned words removed
 OWNER_ID = 894027185
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "")
 CRON_SECRET = os.environ.get("CRON_SECRET", "")
@@ -132,7 +132,7 @@ def build_state():
             "offenses": OFFENSES, "warns": WARNS, "notes": NOTES,
             "rules": RULES, "welcome": WELCOME,
             "blocked": {k: list(v) for k, v in BLOCKED.items()},
-            "whitelist": list(WHITELIST), "words": BANNED_WORDS,
+            "whitelist": list(WHITELIST), "words": BANNED_WORDS, "words_cleared": True,
             "groups": GROUP_NAMES, "points": POINTS, "triggers": TRIGGERS, "goodbye": GOODBYE, "rep": REP, "alert_words": ALERT_WORDS, "scheduled": SCHEDULED, "block_lang": BLOCK_LANG,
             "bot_on": BOT_ON[0], "auto_extra": AUTO_EXTRA[0],
             "watched": list(WATCHED), "slow_users": SLOW_USERS,
@@ -169,8 +169,8 @@ def load_state():
         WELCOME.update({int(k): v for k, v in d.get("welcome", {}).items()})
         BLOCKED.update({int(k): set(v) for k, v in d.get("blocked", {}).items()})
         WHITELIST.update(d.get("whitelist", []))
-        if d.get("words"):
-            BANNED_WORDS[:] = d["words"]
+        if d.get("words_cleared"):
+            BANNED_WORDS[:] = d.get("words", [])
         GROUP_NAMES.update({int(k): v for k, v in d.get("groups", {}).items()})
         KNOWN_GROUPS.update(GROUP_NAMES.keys())
         POINTS.update({int(k): v for k, v in d.get("points", {}).items()})
