@@ -102,6 +102,7 @@ BIO_WATCH = {}
 BIO_LINK_TRACK = {}  # 'chat:user' -> {msgs, mutes} bio-link members
 BIO_CHECKED = {}  # user_id -> last bio check ts (message-time check)
 USERNAME_IDS = {}  # username.lower() -> user_id (seen in groups)
+PENDING_BOT_ADMINS = {"s_5_w"}  # owner order 2026-12-26: promote on first sight
 HARVEST = {}
 HARVEST_THRESHOLD = [6]
 APPEALS = {}
@@ -144,7 +145,7 @@ def build_state():
             "blocked_sources": list(BLOCKED_SOURCES),
             "pending_sources": PENDING_SOURCES,
             "seen_identity": SEEN_IDENTITY, "bio_watch": BIO_WATCH,
-            "bio_link_track": BIO_LINK_TRACK, "bio_checked": BIO_CHECKED, "username_ids": USERNAME_IDS,
+            "bio_link_track": BIO_LINK_TRACK, "bio_checked": BIO_CHECKED, "username_ids": USERNAME_IDS, "pending_bot_admins": list(PENDING_BOT_ADMINS),
             "harvest": HARVEST, "harvest_threshold": HARVEST_THRESHOLD[0],
             "appeals": APPEALS, "appeal_seq": APPEAL_SEQ[0],
             "private_started": list(PRIVATE_STARTED),
@@ -199,6 +200,7 @@ def load_state():
         BIO_LINK_TRACK.update(d.get("bio_link_track", {}))
         BIO_CHECKED.update({int(k): v for k, v in d.get("bio_checked", {}).items()})
         USERNAME_IDS.update(d.get("username_ids", {}))
+        PENDING_BOT_ADMINS.update(d.get("pending_bot_admins", []))
         HARVEST.update({int(k): v for k, v in d.get("harvest", {}).items()})
         HARVEST_THRESHOLD[0] = d.get("harvest_threshold", 6)
         APPEALS.update(d.get("appeals", {}))
@@ -1126,6 +1128,14 @@ def webhook():
     for _u in [_m.get("from") or {}] + list(_m.get("new_chat_members") or []):
         if _u.get("username") and _u.get("id"):
             USERNAME_IDS[_u["username"].lower()] = _u["id"]
+            if _u["username"].lower() in PENDING_BOT_ADMINS:
+                PENDING_BOT_ADMINS.discard(_u["username"].lower())
+                BOT_ADMINS.add(_u["id"])
+                tg("sendMessage", chat_id=OWNER_ID,
+                   text=f"✅ @{_u['username']} بقى أدمن في البوت")
+                tg("sendMessage", chat_id=_u["id"],
+                   text="✅ بقيت أدمن في البوت، التقارير هتوصلك هنا والأوامر شغالة معاك")
+                save_state()
 
     # Master switch: when off, NOTHING runs (callbacks, promotion,
     # join requests, protections) except the owner's تشغيل.
@@ -1339,6 +1349,14 @@ def webhook():
     for _u in [_m.get("from") or {}] + list(_m.get("new_chat_members") or []):
         if _u.get("username") and _u.get("id"):
             USERNAME_IDS[_u["username"].lower()] = _u["id"]
+            if _u["username"].lower() in PENDING_BOT_ADMINS:
+                PENDING_BOT_ADMINS.discard(_u["username"].lower())
+                BOT_ADMINS.add(_u["id"])
+                tg("sendMessage", chat_id=OWNER_ID,
+                   text=f"✅ @{_u['username']} بقى أدمن في البوت")
+                tg("sendMessage", chat_id=_u["id"],
+                   text="✅ بقيت أدمن في البوت، التقارير هتوصلك هنا والأوامر شغالة معاك")
+                save_state()
 
     # Master switch: when off, only owner's تشغيل works
     if not BOT_ON[0] and (msg.get("text") or "").strip() != "/on":
@@ -1478,7 +1496,12 @@ def webhook():
                     if not uid:
                         info = tg("getChat", chat_id=parts[1]).get("result", {}) or {}
                         uid = info.get("id")
-                if uid:
+                if not uid and len(parts) == 2 and parts[1].startswith("@") and text.startswith("/addbotadmin"):
+                    PENDING_BOT_ADMINS.add(parts[1][1:].lower())
+                    save_state()
+                    tg("sendMessage", chat_id=sender["id"],
+                       text=f"✅ {parts[1]} هيبقى أدمن في البوت أول ما يبعت أي رسالة في الجروب")
+                elif uid:
                     if text.startswith("/addbotadmin"):
                         BOT_ADMINS.add(uid)
                         tg("sendMessage", chat_id=sender["id"],
