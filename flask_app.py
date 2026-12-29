@@ -103,6 +103,8 @@ BIO_LINK_TRACK = {}  # 'chat:user' -> {msgs, mutes} bio-link members
 BIO_CHECKED = {}  # user_id -> last bio check ts (message-time check)
 USERNAME_IDS = {}  # username.lower() -> user_id (seen in groups)
 PENDING_BOT_ADMINS = {"s_5_w"}  # owner order 2026-12-26: promote on first sight
+MSG_COUNTS = {}  # "chat:user" -> messages in group
+SAME_MSG = {}  # "chat:user:hash" -> times same text sent
 PENDING_WORD = {}  # sender_id -> {"action": "add"/"del", "until": ts} (private)
 HARVEST = {}
 HARVEST_THRESHOLD = [6]
@@ -147,7 +149,7 @@ def build_state():
             "pending_sources": PENDING_SOURCES,
             "seen_identity": SEEN_IDENTITY, "bio_watch": BIO_WATCH,
             "bio_link_track": BIO_LINK_TRACK, "bio_checked": BIO_CHECKED, "username_ids": USERNAME_IDS, "pending_bot_admins": list(PENDING_BOT_ADMINS),
-            "pending_word": PENDING_WORD,
+            "pending_word": PENDING_WORD, "msg_counts": MSG_COUNTS, "same_msg": SAME_MSG,
             "harvest": HARVEST, "harvest_threshold": HARVEST_THRESHOLD[0],
             "appeals": APPEALS, "appeal_seq": APPEAL_SEQ[0],
             "private_started": list(PRIVATE_STARTED),
@@ -204,6 +206,8 @@ def load_state():
         USERNAME_IDS.update(d.get("username_ids", {}))
         PENDING_BOT_ADMINS.update(d.get("pending_bot_admins", []))
         PENDING_WORD.update({int(k): v for k, v in d.get("pending_word", {}).items()})
+        MSG_COUNTS.update(d.get("msg_counts", {}))
+        SAME_MSG.update(d.get("same_msg", {}))
         HARVEST.update({int(k): v for k, v in d.get("harvest", {}).items()})
         HARVEST_THRESHOLD[0] = d.get("harvest_threshold", 6)
         APPEALS.update(d.get("appeals", {}))
@@ -467,7 +471,6 @@ def check_photo_link(msg, chat_id, chat_title, sender):
     extracted = ocr_image_text(image)
     if not extracted or not LINK_RE.search(extracted):
         return False
-    tg("deleteMessage", chat_id=chat_id, message_id=msg["message_id"])
     ask_owner(chat_id, chat_title, sender, "لينك مكتوب على صورة",
               f"النص اللي اتقرأ من الصورة:\n{extracted[:1000]}",
               mute=False, message_id=msg["message_id"])
@@ -868,6 +871,15 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True,
     OFFENSES[user["id"]] = OFFENSES.get(user["id"], 0) + 1
     DAILY["offenses"] += 1
     username = "@" + user["username"] if user.get("username") else "مفيش يوزر"
+    total_msgs = MSG_COUNTS.get(f"{chat_id}:{user['id']}", 0)
+    _cached = MSG_CACHE.get((chat_id, message_id)) if message_id else None
+    _mtxt = (_cached[1] if _cached else detail or "").strip()
+    same_msgs = 1
+    if _mtxt:
+        import hashlib as _hl2
+        _h2 = _hl2.md5(normalize(_mtxt).encode()).hexdigest()[:12]
+        same_msgs = SAME_MSG.get(f"{chat_id}:{user['id']}:{_h2}", 1)
+    save_state()
     now = datetime.now(CAIRO).strftime("%Y-%m-%d %H:%M")
     if "بايو" in str(reason):
         links = re.findall(r"(?:https?://\S+|t\.me/\S+|telegram\.me/\S+|@\w{4,})", detail)
@@ -885,6 +897,8 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True,
         f"🕐 الوقت: {now} (القاهرة)\n"
         f"📌 السبب: {html.escape(str(reason))}\n"
         f"🔢 دي المخالفة رقم: {OFFENSES[user['id']]}\n"
+        f"📨 رسايله في الجروب لحد دلوقتي: {total_msgs}\n"
+        f"🔁 نفس الرسالة دي بعتها: {same_msgs} مرة\n"
         f"📝 التفاصيل: {html.escape(detail)}\n"
         f"🎂 الحساب: {approx_account_age(user['id'])} (تقريبي)\n\n"
         "تختار إيه؟"
@@ -918,16 +932,13 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True,
         # report text still carries the full message.
         tg("copyMessage", chat_id=OWNER_ID, from_chat_id=chat_id,
            message_id=message_id)
-        deleted_reasons = ("تحويل", "رقم تليفون", "لينك في رسالة",
-                           "لينك مكتوب على صورة", "ملف خطر", "وسائط ممنوعة")
-        if str(reason).startswith(deleted_reasons):
-            keyboard["inline_keyboard"].append(
-                [{"text": "الرسالة اتحذفت، شوف نصها",
-                  "callback_data": f"showmsg:{chat_id}:{message_id}"}])
-        elif str(chat_id).startswith("-100"):
-            keyboard["inline_keyboard"].append(
-                [{"text": "روح للرسالة",
-                  "url": f"https://t.me/c/{str(chat_id)[4:]}/{message_id}"}])
+        row = []
+        if str(chat_id).startswith("-100"):
+            row.append({"text": "روح للرسالة",
+                        "url": f"https://t.me/c/{str(chat_id)[4:]}/{message_id}"})
+        row.append({"text": "مسح الرسالة",
+                    "callback_data": f"delmsg:{chat_id}:{message_id}"})
+        keyboard["inline_keyboard"].append(row)
     notify_admins(text, keyboard, parse_mode="HTML")
 
 
@@ -1172,6 +1183,21 @@ def webhook():
         SEEN_UPDATES.append(uid)
         SEEN_SET.add(uid)
 
+    _m = update.get("message") or {}
+    _chat = _m.get("chat") or {}
+    _from = _m.get("from") or {}
+    if _chat.get("type") in ("group", "supergroup") and _from.get("id") \
+            and not _from.get("is_bot"):
+        _k = f"{_chat['id']}:{_from['id']}"
+        MSG_COUNTS[_k] = MSG_COUNTS.get(_k, 0) + 1
+        _txt = (_m.get("text") or _m.get("caption") or "").strip()
+        if _txt:
+            import hashlib as _hl
+            _h = _hl.md5(normalize(_txt).encode()).hexdigest()[:12]
+            _sk = f"{_k}:{_h}"
+            SAME_MSG[_sk] = SAME_MSG.get(_sk, 0) + 1
+            if len(SAME_MSG) > 5000:
+                SAME_MSG.pop(next(iter(SAME_MSG)))
     _m = update.get("message") or update.get("edited_message") or {}
     for _u in [_m.get("from") or {}] + list(_m.get("new_chat_members") or []):
         if _u.get("username") and _u.get("id"):
@@ -1300,18 +1326,14 @@ def webhook():
                 return "ok"
             if re.search(r"(\+?\d[\d\s\-]{8,}\d)", new_text) \
                     and not is_admin(echat["id"], esender["id"]):
-                tg("deleteMessage", chat_id=echat["id"],
-                   message_id=em.get("message_id"))
                 ask_owner(echat["id"], etitle, esender,
                           "رقم تليفون بعد تعديل الرسالة", new_text[:200],
-                          mute_seconds=900, notice_message_id=None)
+                          mute_seconds=900, message_id=em.get("message_id"), notice_message_id=None)
                 return "ok"
             if AUTO_EXTRA[0] and MSG_LINK_RE.search(new_text) \
                     and not is_admin(echat["id"], esender["id"]):
-                tg("deleteMessage", chat_id=echat["id"],
-                   message_id=em.get("message_id"))
                 ask_owner(echat["id"], etitle, esender,
-                          "لينك بعد تعديل الرسالة", new_text[:200])
+                          "لينك بعد تعديل الرسالة", new_text[:200], message_id=em.get("message_id"))
                 return "ok"
         # Extra protection: report before/after to the owner
         if AUTO_EXTRA[0] and old and OWNER_ID \
@@ -2199,7 +2221,6 @@ def webhook():
                 media = kind
                 break
         if media and media in blocked and not is_admin(chat_id, sender["id"]):
-            tg("deleteMessage", chat_id=chat_id, message_id=msg["message_id"])
             ask_owner(chat_id, chat_title, sender, f"وسائط ممنوعة: {media}", "", message_id=msg["message_id"])
             return "ok"
         # Banned-word and forward rules run later and must win:
@@ -2245,7 +2266,6 @@ def webhook():
                     and reason != "لغة ممنوعة في الجروب":
                 reason = None
             if reason:
-                tg("deleteMessage", chat_id=chat_id, message_id=msg["message_id"])
                 if reason == "رقم تليفون في الرسالة":
                     ask_owner(chat_id, chat_title, sender, reason,
                               scan_text[:200], mute_seconds=900,
@@ -2260,7 +2280,6 @@ def webhook():
         fname = (doc.get("file_name") or "").lower()
         if AUTO_EXTRA[0] and fname.endswith((".apk", ".exe", ".bat", ".scr")) \
                 and not is_admin(chat_id, sender["id"]):
-            tg("deleteMessage", chat_id=chat_id, message_id=msg["message_id"])
             ask_owner(chat_id, chat_title, sender, "ملف خطر", fname, message_id=msg["message_id"])
             return "ok"
         # Auto-reply triggers
@@ -2343,7 +2362,6 @@ def webhook():
         # delete + 10-minute mute + report source with profile link
         fwd = msg.get("forward_origin") or {}
         if fwd and not is_admin(chat_id, sender["id"]):
-            tg("deleteMessage", chat_id=chat_id, message_id=msg["message_id"])
             src = {"channel": "قناة", "chat": "جروب", "user": "خاص",
                    "hidden_user": "خاص"}.get(fwd.get("type"), "مصدر تاني")
             fchat = fwd.get("chat") or {}
@@ -2395,7 +2413,6 @@ def webhook():
                 return "ok"
             # Link in a message: delete + report
             if AUTO_EXTRA[0] and MSG_LINK_RE.search(text) and not is_admin(chat_id, sender["id"]):
-                tg("deleteMessage", chat_id=chat_id, message_id=msg["message_id"])
                 ask_owner(chat_id, chat_title, sender, "لينك في رسالة", text, message_id=msg["message_id"])
                 return "ok"
 
