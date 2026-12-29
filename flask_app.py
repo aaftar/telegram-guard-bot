@@ -1748,6 +1748,23 @@ def webhook():
     scan_text = text or msg.get("caption") or ""
     reply = msg.get("reply_to_message") or {}
     target = reply.get("from") or {}
+    # Owner order 2026-12-29: reply to a member's message and write ID;
+    # the command message is deleted from the group and the person's ID
+    # is sent privately to the owner/bot admin who asked.
+    if is_bot_admin(sender.get("id")) and chat.get("type") in ("group", "supergroup") and \
+            text.strip().upper() in ("ID", "/ID", "ايدي", "آيدي"):
+        tg("deleteMessage", chat_id=chat_id, message_id=msg["message_id"])
+        if target.get("id"):
+            uname = ("@" + target["username"]) if target.get("username") else "-"
+            tg("sendMessage", chat_id=sender["id"],
+               text=f"🆔 {target.get('id')}\n"
+                    f"👤 الاسم: {target.get('first_name','')}\n"
+                    f"🔖 اليوزرنيم: {uname}\n"
+                    f"💬 الجروب: {chat_title}")
+        else:
+            tg("sendMessage", chat_id=sender["id"],
+               text="اعمل رد على رسالة الشخص واكتب ID")
+        return "ok"
     # Owner only: reply to a member with ضيف أدمن / شيل أدمن to manage
     # who is an admin OF THE BOT itself (same powers as the owner).
     if sender.get("id") == OWNER_ID and target.get("id") and \
