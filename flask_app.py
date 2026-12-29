@@ -234,14 +234,24 @@ app = Flask(__name__)
 
 
 def tg(method, **params):
-    try:
-        r = requests.post(f"{API}/{method}", json=params, timeout=10).json()
-        if not r.get("ok"):
-            print(f"TG FAIL {method}: {r.get('description', r)}", flush=True)
-        return r
-    except Exception as e:
-        print(f"TG ERROR {method}: {e}", flush=True)
-        return {}
+    # Retry connection resets/timeouts to api.telegram.org (seen in
+    # Vercel logs 2026-12-29: getChatMember/getChat/getFile resets).
+    last = None
+    for attempt in range(3):
+        try:
+            r = requests.post(f"{API}/{method}", json=params, timeout=10).json()
+            if not r.get("ok"):
+                print(f"TG FAIL {method}: {r.get('description', r)}", flush=True)
+            return r
+        except Exception as e:
+            last = e
+            if attempt < 2:
+                time.sleep(0.5 * (attempt + 1))
+    msg = str(last)
+    if BOT_TOKEN:
+        msg = msg.replace(BOT_TOKEN, "<token>")
+    print(f"TG ERROR {method} after 3 tries: {msg}", flush=True)
+    return {}
 
 
 ADMIN_CACHE = {}  # (chat_id, user_id) -> (is_admin, timestamp)
@@ -251,6 +261,8 @@ def is_admin(chat_id, user_id):
     if hit and time.time() - hit[1] < 60:
         return hit[0]
     r = tg("getChatMember", chat_id=chat_id, user_id=user_id)
+    if not r.get("ok"):
+        return bool(hit and hit[0])  # never cache a failed lookup
     status = (r.get("result") or {}).get("status", "")
     result = status in ("creator", "administrator")
     ADMIN_CACHE[(chat_id, user_id)] = (result, time.time())
