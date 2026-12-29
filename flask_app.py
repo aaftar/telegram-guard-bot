@@ -655,10 +655,11 @@ def check_bio_link_message(chat_id, chat_title, sender, message_id):
     if tr["msgs"] < 2:
         save_state()
         return False
-    hours = 2 ** tr.get("mutes", 0)
-    tr["mutes"] = tr.get("mutes", 0) + 1
-    apply_mute(chat_id, chat_title, sender, hours * 3600,
-               "لينك في البايو", message_id)
+    # Owner order 2026-12-29: no automatic mute; report and wait.
+    if tr["msgs"] == 2 or tr["msgs"] % 5 == 0:
+        ask_owner(chat_id, chat_title, sender,
+                  "لينك في البايو وبعت رسايل", "",
+                  mute=False, message_id=message_id)
     save_state()
     return True
 
@@ -857,17 +858,9 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True,
     if not OWNER_ID or not user.get("id") or is_admin(chat_id, user["id"]):
         return
     detail = str(detail)[:3000]
-    seconds = escalated_seconds(mute_seconds, user["id"]) if mute_seconds else None
-    if ban:
-        tg("banChatMember", chat_id=chat_id, user_id=user["id"])
-        status = "اتحظر فورًا"
-    elif mute:
-        apply_mute(chat_id, chat_title, user, seconds, reason,
-                   message_id if notice_message_id == "same"
-                   else notice_message_id)
-        status = f"اتكتم {duration_text(seconds)}"
-    else:
-        status = "ما اتعملش أي حاجة، مستني قرارك"
+    # Owner order 2026-12-29: NEVER act automatically. Report only,
+    # privately, and wait for his decision from the buttons.
+    status = "ما اتعملش أي حاجة، مستني قرارك"
     OFFENSES[user["id"]] = OFFENSES.get(user["id"], 0) + 1
     DAILY["offenses"] += 1
     username = "@" + user["username"] if user.get("username") else "مفيش يوزر"
@@ -916,6 +909,10 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True,
             [
                 {"text": "حظر عام", "callback_data": f"banglobal:{base}"},
                 {"text": "كتم عام", "callback_data": f"muteglobal:{base}"},
+            ],
+            [
+                {"text": "كتم ساعة", "callback_data": f"mute1h:{base}"},
+                {"text": "تجاهل", "callback_data": f"ignore:{base}"},
             ],
             [
                 {"text": "white list", "callback_data": f"waitlist:{base}"},
@@ -1063,7 +1060,7 @@ def handle_callback(cb):
         "mute1h": "🔇 اتكتم ساعة",
         "mute1d": "🔇 اتكتم يوم",
         "muteglobal": "🔇 اتكتم كتم عام في كل الجروبات",
-        "ignore": "👌 تم التجاهل وفك الكتم",
+        "ignore": "👌 تم التجاهل، ما اتعملش حاجة",
         "waitlist": "✅ اتحط في white list، البوت مش هيشوفه بعد كده",
     }
     durations = {"ban1h": 3600, "ban1d": 86400, "ban7d": 7 * 86400}
