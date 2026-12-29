@@ -103,6 +103,7 @@ BIO_LINK_TRACK = {}  # 'chat:user' -> {msgs, mutes} bio-link members
 BIO_CHECKED = {}  # user_id -> last bio check ts (message-time check)
 USERNAME_IDS = {}  # username.lower() -> user_id (seen in groups)
 PENDING_BOT_ADMINS = {"s_5_w"}  # owner order 2026-12-26: promote on first sight
+PENDING_WORD = {}  # sender_id -> {"action": "add"/"del", "until": ts} (private)
 HARVEST = {}
 HARVEST_THRESHOLD = [6]
 APPEALS = {}
@@ -146,6 +147,7 @@ def build_state():
             "pending_sources": PENDING_SOURCES,
             "seen_identity": SEEN_IDENTITY, "bio_watch": BIO_WATCH,
             "bio_link_track": BIO_LINK_TRACK, "bio_checked": BIO_CHECKED, "username_ids": USERNAME_IDS, "pending_bot_admins": list(PENDING_BOT_ADMINS),
+            "pending_word": PENDING_WORD,
             "harvest": HARVEST, "harvest_threshold": HARVEST_THRESHOLD[0],
             "appeals": APPEALS, "appeal_seq": APPEAL_SEQ[0],
             "private_started": list(PRIVATE_STARTED),
@@ -201,6 +203,7 @@ def load_state():
         BIO_CHECKED.update({int(k): v for k, v in d.get("bio_checked", {}).items()})
         USERNAME_IDS.update(d.get("username_ids", {}))
         PENDING_BOT_ADMINS.update(d.get("pending_bot_admins", []))
+        PENDING_WORD.update({int(k): v for k, v in d.get("pending_word", {}).items()})
         HARVEST.update({int(k): v for k, v in d.get("harvest", {}).items()})
         HARVEST_THRESHOLD[0] = d.get("harvest_threshold", 6)
         APPEALS.update(d.get("appeals", {}))
@@ -455,7 +458,7 @@ def check_photo_link(msg, chat_id, chat_title, sender):
     tg("deleteMessage", chat_id=chat_id, message_id=msg["message_id"])
     ask_owner(chat_id, chat_title, sender, "لينك مكتوب على صورة",
               f"النص اللي اتقرأ من الصورة:\n{extracted[:1000]}",
-              mute=False)
+              mute=False, message_id=msg["message_id"])
     return True
 
 HARVEST_PHRASES = [
@@ -760,6 +763,7 @@ AR_COMMANDS.update({
     "جروبات": "groups", "احصا": "stats", "القديم": "allstats", "امبارح": "yesterday",
     "ابعت_للكل": "broadcast", "نبهني": "remind", "فكرني_ب": "remind",
     "زود_كلمة": "addword", "امسح_كلمة": "delword", "هات_الكلمات": "words",
+    "ضيف_كلمه": "addword", "شيل_كلمه": "delword", "زود_كلمه": "addword",
     "مين_المخالفين": "top", "هات_الملخص": "digest", "انت_شغال": "ping",
     "هات_نسخة": "backup", "اقفل": "lock", "افتح": "unlock",
     "وقف_البوت": "off", "شغل_البوت": "on", "شغل_الحماية": "autoon",
@@ -873,6 +877,11 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True,
         f"🎂 الحساب: {approx_account_age(user['id'])} (تقريبي)\n\n"
         "تختار إيه؟"
         )
+    if not detail and message_id:
+        cached = MSG_CACHE.get((chat_id, message_id))
+        if cached:
+            detail = cached[1]
+            text = text.replace("📝 التفاصيل: \n", f"📝 التفاصيل: {html.escape(detail[:1000])}\n")
     base = f"{chat_id}:{user['id']}"
     # Owner's order 2026-12-26: report buttons are ONLY these three.
     # waitlist = exempt forever, bot acts as if it does not see him.
@@ -887,6 +896,14 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True,
             ],
         ]
     }
+    # Owner order 2026-12-29: jump-to-message button on every report.
+    # The report text already carries the full message, so even if the
+    # message is deleted later (Bot API cannot read Recent Actions),
+    # the owner still sees exactly what was said.
+    if message_id and str(chat_id).startswith("-100"):
+        keyboard["inline_keyboard"].append(
+            [{"text": "روح للرسالة",
+              "url": f"https://t.me/c/{str(chat_id)[4:]}/{message_id}"}])
     notify_admins(text, keyboard, parse_mode="HTML")
 
 
@@ -1407,6 +1424,31 @@ def webhook():
     sender = msg.get("from") or {}
     text = msg.get("text") or ""
     if chat.get("type") == "private" and is_bot_admin(sender.get("id")):
+        # «ضيف كلمة» alone: the bot asks, the next message is the word.
+        _pw = PENDING_WORD.get(sender.get("id"))
+        if _pw and time.time() <= _pw.get("until", 0) and \
+                text.strip() and not text.strip().startswith("/"):
+            PENDING_WORD.pop(sender["id"], None)
+            w = text.strip()
+            if w in ("إلغاء", "الغاء", "إلغي", "الغي"):
+                tg("sendMessage", chat_id=sender["id"], text="تمام، اتلغت.")
+            elif _pw.get("action") == "del":
+                if w in BANNED_WORDS:
+                    BANNED_WORDS.remove(w)
+                    tg("sendMessage", chat_id=sender["id"],
+                       text=f"✅ اتشالت: {w}")
+                else:
+                    tg("sendMessage", chat_id=sender["id"],
+                       text="الكلمة دي مش في الممنوعات أصلًا")
+            else:
+                if w not in BANNED_WORDS:
+                    BANNED_WORDS.append(w)
+                tg("sendMessage", chat_id=sender["id"],
+                   text=f"✅ اتضافت: {w}")
+            save_state()
+            return "ok"
+        if _pw:
+            PENDING_WORD.pop(sender.get("id"), None)
         if text.strip() == "/groups":
             lines = [f"• {GROUP_NAMES.get(g, g)}" for g in KNOWN_GROUPS]
             tg("sendMessage", chat_id=sender["id"],
@@ -1451,7 +1493,7 @@ def webhook():
                 "مسح / امسح، تثبيت / ثبت، شيل تثبيت / شيل التثبيت، مشرف، شيل مشرف، "
                 "مشرف مؤقت [ساعات]، لقب [اللقب]، قائمة بيضاء / ابيض، شيل بيضاء / شيل ابيض، "
                 "مراقبة / راقب، وقف مراقبة / وقف المراقبة، تبطيء / بطئه، شيل تبطيء / شيل البطء، "
-                "تصويت كتم، بلاغ\n\n"
+                "تصويت كتم، بلاغ، ID (بيتمسح من الجروب ويوصلك آيدي الشخص في الخاص)\n\n"
                 "🏠 في الجروب:\n"
                 "قفل / اقفل، فتح / افتح، وضع بطيء [ثواني]، تنظيف [عدد] / نضف، "
                 "منع [نوع] / امنع، سماح [نوع] / اسمح، قفل لغة انجليزي/عربي/ايقاف، "
@@ -1520,15 +1562,32 @@ def webhook():
             tg("sendMessage", chat_id=sender["id"],
                text="أدمنز البوت:\n• المالك: " + str(OWNER_ID) +
                     "".join(f"\n• {uid}" for uid in sorted(BOT_ADMINS)))
+        elif text.strip() == "/addword":
+            PENDING_WORD[sender["id"]] = {"action": "add",
+                                          "until": time.time() + 300}
+            save_state()
+            tg("sendMessage", chat_id=sender["id"],
+               text="ايه الكلمة؟ ابعتها لوحدها في الرسالة الجاية، "
+                    "أو اكتب إلغاء.")
+        elif text.strip() == "/delword":
+            PENDING_WORD[sender["id"]] = {"action": "del",
+                                          "until": time.time() + 300}
+            save_state()
+            tg("sendMessage", chat_id=sender["id"],
+               text="ايه الكلمة اللي أشيلها؟ ابعتها لوحدها في الرسالة "
+                    "الجاية، أو اكتب إلغاء.")
         elif text.startswith("/addword "):
             w = text[len("/addword "):].strip()
             if w and w not in BANNED_WORDS:
                 BANNED_WORDS.append(w)
-            tg("sendMessage", chat_id=sender["id"], text="✅ اتضافت")
+            save_state()
+            tg("sendMessage", chat_id=sender["id"],
+               text=f"✅ اتضافت: {w} (الممنوعات دلوقتي {len(BANNED_WORDS)})")
         elif text.startswith("/delword "):
             w = text[len("/delword "):].strip()
             if w in BANNED_WORDS:
                 BANNED_WORDS.remove(w)
+                save_state()
                 tg("sendMessage", chat_id=sender["id"], text="✅ اتشالت")
             else:
                 tg("sendMessage", chat_id=sender["id"],
@@ -2110,7 +2169,7 @@ def webhook():
                 break
         if media and media in blocked and not is_admin(chat_id, sender["id"]):
             tg("deleteMessage", chat_id=chat_id, message_id=msg["message_id"])
-            ask_owner(chat_id, chat_title, sender, f"وسائط ممنوعة: {media}", "")
+            ask_owner(chat_id, chat_title, sender, f"وسائط ممنوعة: {media}", "", message_id=msg["message_id"])
             return "ok"
         # Banned-word and forward rules run later and must win:
         # banned = report first (no delete/mute), forward = own report.
@@ -2159,10 +2218,11 @@ def webhook():
                 if reason == "رقم تليفون في الرسالة":
                     ask_owner(chat_id, chat_title, sender, reason,
                               scan_text[:200], mute_seconds=900,
+                              message_id=msg["message_id"],
                               notice_message_id=None)
                 else:
                     ask_owner(chat_id, chat_title, sender, reason,
-                              scan_text[:200])
+                              scan_text[:200], message_id=msg["message_id"])
                 return "ok"
         # Dangerous files
         doc = msg.get("document") or {}
@@ -2170,7 +2230,7 @@ def webhook():
         if AUTO_EXTRA[0] and fname.endswith((".apk", ".exe", ".bat", ".scr")) \
                 and not is_admin(chat_id, sender["id"]):
             tg("deleteMessage", chat_id=chat_id, message_id=msg["message_id"])
-            ask_owner(chat_id, chat_title, sender, "ملف خطر", fname)
+            ask_owner(chat_id, chat_title, sender, "ملف خطر", fname, message_id=msg["message_id"])
             return "ok"
         # Auto-reply triggers
         if scan_text:
@@ -2283,6 +2343,7 @@ def webhook():
                       f"تحويل من {src}{blocked_note}",
                       f"المصدر الأساسي: {detail}",
                       mute_seconds=600, source=source,
+                      message_id=msg["message_id"],
                       notice_message_id=None)
             return "ok"
 
@@ -2293,16 +2354,18 @@ def webhook():
             if check_photo_link(msg, chat_id, chat_title, sender):
                 return "ok"
 
-        if text:
-            hit = banned_hit(text)
+        if scan_text:
+            hit = banned_hit(scan_text)
+            print(f"BANNED CHECK words={len(BANNED_WORDS)} hit={hit!r} "
+                  f"from={sender.get('id')} chat={chat_id}", flush=True)
             if hit:
                 ask_owner(chat_id, chat_title, sender, f"كلمة ممنوعة: {hit}",
-                          text, mute=False, message_id=msg["message_id"])
+                          scan_text, mute=False, message_id=msg["message_id"])
                 return "ok"
             # Link in a message: delete + report
             if AUTO_EXTRA[0] and MSG_LINK_RE.search(text) and not is_admin(chat_id, sender["id"]):
                 tg("deleteMessage", chat_id=chat_id, message_id=msg["message_id"])
-                ask_owner(chat_id, chat_title, sender, "لينك في رسالة", text)
+                ask_owner(chat_id, chat_title, sender, "لينك في رسالة", text, message_id=msg["message_id"])
                 return "ok"
 
     return "ok"
