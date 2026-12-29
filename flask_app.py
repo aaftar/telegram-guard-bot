@@ -912,10 +912,22 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True,
     # The report text already carries the full message, so even if the
     # message is deleted later (Bot API cannot read Recent Actions),
     # the owner still sees exactly what was said.
-    if message_id and str(chat_id).startswith("-100"):
-        keyboard["inline_keyboard"].append(
-            [{"text": "روح للرسالة",
-              "url": f"https://t.me/c/{str(chat_id)[4:]}/{message_id}"}])
+    if message_id:
+        # Send the owner an exact copy first, so he can see it even
+        # after deletion. Fails silently if already deleted; the
+        # report text still carries the full message.
+        tg("copyMessage", chat_id=OWNER_ID, from_chat_id=chat_id,
+           message_id=message_id)
+        deleted_reasons = ("تحويل", "رقم تليفون", "لينك في رسالة",
+                           "لينك مكتوب على صورة", "ملف خطر", "وسائط ممنوعة")
+        if str(reason).startswith(deleted_reasons):
+            keyboard["inline_keyboard"].append(
+                [{"text": "الرسالة اتحذفت، شوف نصها",
+                  "callback_data": f"showmsg:{chat_id}:{message_id}"}])
+        elif str(chat_id).startswith("-100"):
+            keyboard["inline_keyboard"].append(
+                [{"text": "روح للرسالة",
+                  "url": f"https://t.me/c/{str(chat_id)[4:]}/{message_id}"}])
     notify_admins(text, keyboard, parse_mode="HTML")
 
 
@@ -931,6 +943,13 @@ def handle_callback(cb):
         return
     msg = cb.get("message") or {}
 
+    if action == "showmsg":
+        cached = MSG_CACHE.get((chat_id, user_id))
+        body = cached[1] if cached else "نص الرسالة موجود في التقرير اللي فوق"
+        tg("sendMessage", chat_id=(cb.get("from") or {}).get("id"),
+           text=f"📝 نص الرسالة المحذوفة:\n{body[:3000]}")
+        tg("answerCallbackQuery", callback_query_id=cb.get("id"), text="✅")
+        return
     if action == "delmsg":
         tg("deleteMessage", chat_id=chat_id, message_id=user_id)
         tg("answerCallbackQuery", callback_query_id=cb.get("id"),
