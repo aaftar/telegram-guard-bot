@@ -923,11 +923,10 @@ def ask_owner(chat_id, chat_title, user, reason, detail, mute=True,
     keyboard = {
         "inline_keyboard": [
             [
-                {"text": "حظر عام", "callback_data": f"banglobal:{base}"},
+                {"text": "حظر عام", "callback_data": f"banglobal:{base}:{message_id or 0}"},
                 {"text": "كتم عام", "callback_data": f"muteglobal:{base}"},
             ],
             [
-                {"text": "كتم ساعة", "callback_data": f"mute1h:{base}"},
                 {"text": "تجاهل", "callback_data": f"ignore:{base}"},
             ],
             [
@@ -959,10 +958,11 @@ def handle_callback(cb):
     if not is_bot_admin((cb.get("from") or {}).get("id")):
         return
     parts = (cb.get("data") or "").split(":")
-    if len(parts) != 3:
+    if len(parts) not in (3, 4):
         return
     try:
         action, chat_id, user_id = parts[0], int(parts[1]), int(parts[2])
+        group_msg_id = int(parts[3]) if len(parts) == 4 else 0
     except ValueError:
         return
     msg = cb.get("message") or {}
@@ -1072,7 +1072,7 @@ def handle_callback(cb):
         "ban1d": "✅ اتحظر يوم",
         "ban7d": "✅ اتحظر أسبوع",
         "banperm": "✅ اتحظر حظر دائم",
-        "banglobal": "✅ اتحظر من كل الجروبات",
+        "banglobal": "✅ اتحظر من كل الجروبات ورسالته اتمسحت",
         "mute1h": "🔇 اتكتم ساعة",
         "mute1d": "🔇 اتكتم يوم",
         "muteglobal": "🔇 اتكتم كتم عام في كل الجروبات",
@@ -1089,6 +1089,8 @@ def handle_callback(cb):
     elif action == "banglobal":
         for gid in KNOWN_GROUPS | {chat_id}:
             tg("banChatMember", chat_id=gid, user_id=user_id)
+        if group_msg_id:
+            tg("deleteMessage", chat_id=chat_id, message_id=group_msg_id)
     elif action in mute_durations:
         apply_mute(chat_id, GROUP_NAMES.get(chat_id, "الجروب"),
                    {"id": user_id}, mute_durations[action],
