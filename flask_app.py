@@ -95,7 +95,7 @@ SEEN_UPDATES = deque(maxlen=1000)  # recent update_ids (retry dedup)
 SEEN_SET = set()
 AUTO_EXTRA = [False]   # extra automatic protections: OFF unless owner enables
 ESCALATION = [False]
-TASKER = [False]  # owner order 2026-12-29: شغل tasker / اقفل tasker   # punishment escalation: OFF unless owner commands تصعيد
+TASKER = [False]  # owner order 2026-12-29: شغل تاسكر / اقفل تاسكر   # punishment escalation: OFF unless owner commands تصعيد
 BLOCKED_SOURCES = set()
 PENDING_SOURCES = {}
 SEEN_IDENTITY = {}
@@ -763,7 +763,7 @@ AR_COMMANDS = {
     "شيل_كلمة": "delword", "الكلمات": "words", "المخالفين": "top",
     "ملخص": "digest", "حالة": "ping", "نسخة": "backup",
     "تصدير": "export", "اوامر": "help", "الأوامر": "help", "قفل": "lock", "فتح": "unlock", "ايقاف": "off", "تشغيل": "on", "تفعيل_الحماية": "autoon", "تعطيل_الحماية": "autooff",
-    "تصعيد": "escalate", "وقف_تصعيد": "escalateoff", "شغل_tasker": "taskeron", "اقفل_tasker": "taskeroff", "شغل_تاسكر": "taskeron", "اقفل_تاسكر": "taskeroff",
+    "تصعيد": "escalate", "وقف_تصعيد": "escalateoff", "شغل_تاسكر": "taskeron", "اقفل_تاسكر": "taskeroff",
 }
 
 # Short/easy aliases: same command, simpler word. Old words keep working.
@@ -1578,7 +1578,7 @@ def webhook():
                 "الكلمات / هات الكلمات، المخالفين / مين المخالفين، ملخص / هات الملخص، "
                 "حالة / انت شغال، نسخة / هات نسخة، تصدير، ايقاف / وقف البوت، تشغيل / شغل البوت، "
                 "تفعيل الحماية / شغل الحماية، تعطيل الحماية / وقف الحماية، "
-                "تصعيد (تشغيل تصعيد العقوبة)، وقف تصعيد (إيقافه)، شغل tasker، اقفل tasker",
+                "تصعيد (تشغيل تصعيد العقوبة)، وقف تصعيد (إيقافه)، شغل تاسكر، اقفل تاسكر",
             ]
             for part in help_parts:
                 tg("sendMessage", chat_id=sender["id"], text=part)
@@ -1593,8 +1593,8 @@ def webhook():
             TASKER[0] = text.strip() == "/taskeron"
             save_state()
             tg("sendMessage", chat_id=sender["id"],
-               text=("✅ tasker اشتغل: هبعتلك تحذير عن رسايل التعارف والسبام اللي زي اللي وريتهالي"
-                     if TASKER[0] else "⛔ tasker اتقفل: مش هبعت تحذيرات عن الرسايل دي"))
+               text=("✅ تاسكر اشتغل: هبعتلك تحذير عن رسايل التعارف والسبام اللي زي اللي وريتهالي"
+                     if TASKER[0] else "⛔ تاسكر اتقفل: مش هبعت تحذيرات عن الرسايل دي"))
         elif text.startswith("/addbotadmin") or text.startswith("/delbotadmin"):
             # Owner only, by Telegram ID: ضيف أدمن 123456
             if sender.get("id") != OWNER_ID:
@@ -2432,7 +2432,7 @@ def webhook():
                 return "ok"
             if TASKER[0] and tasker_hit(scan_text) and not is_admin(chat_id, sender["id"]):
                 ask_owner(chat_id, chat_title, sender,
-                          "tasker: رسالة تعارف/سبام", scan_text,
+                          "تاسكر: رسالة تعارف/سبام", scan_text,
                           mute=False, message_id=msg["message_id"])
                 return "ok"
             # Link in a message: report only
