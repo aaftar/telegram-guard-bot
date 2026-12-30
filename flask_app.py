@@ -1559,7 +1559,7 @@ def webhook():
                 "مسح / امسح، تثبيت / ثبت، شيل تثبيت / شيل التثبيت، مشرف، شيل مشرف، "
                 "مشرف مؤقت [ساعات]، لقب [اللقب]، قائمة بيضاء / ابيض، شيل بيضاء / شيل ابيض، "
                 "مراقبة / راقب، وقف مراقبة / وقف المراقبة، تبطيء / بطئه، شيل تبطيء / شيل البطء، "
-                "تصويت كتم، بلاغ، ID (بيتمسح من الجروب ويوصلك آيدي الشخص في الخاص)\n\n"
+                "تصويت كتم، بلاغ، 000 (رد على رسالة الشخص، بيتمسح من الجروب ويوصلك آيديه في الخاص)\n\n"
                 "🏠 في الجروب:\n"
                 "قفل / اقفل، فتح / افتح، وضع بطيء [ثواني]، تنظيف [عدد] / نضف، "
                 "منع [نوع] / امنع، سماح [نوع] / اسمح، قفل لغة انجليزي/عربي/ايقاف، "
@@ -1883,7 +1883,7 @@ def webhook():
     # the command message is deleted from the group and the person's ID
     # is sent privately to the owner/bot admin who asked.
     if is_bot_admin(sender.get("id")) and chat.get("type") in ("group", "supergroup") and \
-            text.strip().upper() in ("ID", "/ID", "ايدي", "آيدي"):
+            text.strip() == "000":
         tg("deleteMessage", chat_id=chat_id, message_id=msg["message_id"])
         if target.get("id"):
             uname = ("@" + target["username"]) if target.get("username") else "-"
@@ -1894,7 +1894,7 @@ def webhook():
                     f"💬 الجروب: {chat_title}")
         else:
             tg("sendMessage", chat_id=sender["id"],
-               text="اعمل رد على رسالة الشخص واكتب ID")
+               text="اعمل رد على رسالة الشخص واكتب 000")
         return "ok"
     # Owner only: reply to a member with ضيف أدمن / شيل أدمن to manage
     # who is an admin OF THE BOT itself (same powers as the owner).
